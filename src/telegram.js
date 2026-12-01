@@ -111,8 +111,27 @@ function leaveText(r) {
     const when = new Date(r.decided_at);
     const result = r.status === 'approved' ? '✅ Onaylandı' : '❌ Reddedildi';
     text += `\n${result} — ${r.decided_by} ${T.fmtDateTR(T.fmtDate(when)).slice(0, 5)} ${T.fmtTime(when)}`;
+    const signer = service.signerCopy(r);
+    if (r.status === 'approved' && signer) {
+      text += r.signed_at ? `\n✍️ İmzalandı (${signer.name}, ${signatureTime(r.signed_at)})`
+        : `\n✍️ İmza bekliyor (${signer.name})`;
+    }
   }
   return text;
+}
+
+function signatureTime(iso) {
+  const date = new Date(iso);
+  return T.fmtDateTR(T.fmtDate(date)).slice(0, 5) + ' ' + T.fmtTime(date);
+}
+
+function signerMessage(r) {
+  let dates = T.fmtDateTR(r.start_day);
+  if (r.end_day !== r.start_day) dates += ` – ${T.fmtDateTR(r.end_day)} (${r.work_days} iş günü)`;
+  let text = `✍️ İmza · İzin #${r.id}\n${r.name} · ${service.leaveLabels[r.leave_type]}\n${dates}\nİzin defterinde imzalatın.`;
+  if (r.signed_at) text += `\n✍️ İmza atıldı — ${r.signed_by.replace(/^telegram:/, '')}, ${signatureTime(r.signed_at)}`;
+  const keyboard = r.status === 'approved' && !r.signed_at ? [[{ text: '✍️ İmza atıldı', callback_data: 'izin:imza:' + r.id }]] : [];
+  return { text, reply_markup: { inline_keyboard: keyboard } };
 }
 
 function leaveKeyboard(r) {
@@ -125,16 +144,39 @@ function leaveKeyboard(r) {
 }
 
 async function editLeaveCopy(r, copy) {
+  if (copy.message_id == null) return;
   const bot = copy.bot === 'main' ? MAIN : locationBot(service.getLocationBySlug(copy.bot));
   if (bot && bot.token) {
-    await api('editMessageText', { chat_id: copy.chat_id, message_id: copy.message_id,
-      text: leaveText(r), reply_markup: { inline_keyboard: leaveKeyboard(r) } }, bot);
+    const message = copy.role === 'signer' ? signerMessage(r)
+      : { text: leaveText(r), reply_markup: { inline_keyboard: leaveKeyboard(r) } };
+    await api('editMessageText', { chat_id: copy.chat_id, message_id: copy.message_id, ...message }, bot);
+    const latest = leaveRequest(r.id);
+    if (latest && (latest.status !== r.status || latest.signed_at !== r.signed_at)) await editLeaveCopy(latest, copy);
   }
 }
 
 async function updateLeaveMessages(id) {
   const r = leaveRequest(id);
   if (r) await Promise.all(JSON.parse(r.tg_msgs).map((copy) => editLeaveCopy(r, copy)));
+}
+
+async function notifyLeaveDecision(id) {
+  await updateLeaveMessages(id);
+  const r = leaveRequest(id);
+  const copies = JSON.parse(r.tg_msgs);
+  const index = copies.findIndex((copy) => copy.role === 'signer');
+  const copy = copies[index];
+  if (!copy || copy.message_id != null || r.status !== 'approved' || r.signed_at) return;
+  const bot = botFor(copy.location_id);
+  if (!bot.token) return;
+  const sent = await api('sendMessage', { chat_id: copy.chat_id, ...signerMessage(r) }, bot);
+  if (!sent || !sent.ok) return;
+  // Diğer kopyalar yalnızca sona eklenir. Eşzamanlı kayıtları koruyarak bu kopyayı tamamla.
+  Object.assign(copy, { bot: bot.key, message_id: sent.result.message_id });
+  db.prepare('UPDATE leave_requests SET tg_msgs = json_set(tg_msgs, ?, json(?)) WHERE id = ?')
+    .run(`$[${index}]`, JSON.stringify(copy), id);
+  const latest = leaveRequest(id);
+  if (latest.signed_at || latest.status !== 'approved') await editLeaveCopy(latest, copy);
 }
 
 async function notifyLeaveRequest(id) {
@@ -329,11 +371,38 @@ async function askTime(chatId, text, bot = MAIN) {
   return api('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', reply_markup: { force_reply: true } }, bot);
 }
 
+const markLeaveSigned = db.transaction((id, chatId, from, bot) => {
+  const r = leaveRequest(id);
+  const signer = r && service.signerCopy(r);
+  const chat = String(chatId);
+  if (!from || (signer && (signer.chat_id !== chat || (chatId > 0 && String(from.id) !== chat) ||
+      (signer.bot || botFor(signer.location_id).key) !== bot.key))) return 'Bu düğme size ait değil.';
+  if (!r || r.status !== 'approved') return 'Bu izin artık geçerli değil.';
+  if (!signer) return 'Bu düğme size ait değil.';
+  if (isSelf(chat, bot, r.employee_id) || (chatId < 0 && isSelf(from.id, bot, r.employee_id))) return SELF_ERROR;
+  if (r.signed_at) return 'Zaten işaretlendi.';
+  const name = from.first_name || from.username || signer.name;
+  const actor = 'telegram:' + name;
+  db.prepare('UPDATE leave_requests SET signed_at = ?, signed_by = ? WHERE id = ?')
+    .run(new Date().toISOString(), actor, id);
+  logAction(actor, 'leave_signed', 'talep #' + id);
+  return null;
+}).immediate;
+
 async function handleCallback(cq, bot = MAIN) {
   const data = cq.data || '';
   const who = whoOf(cq.from);
   const chatId = cq.message && cq.message.chat && cq.message.chat.id;
   let m;
+
+  if ((m = /^izin:imza:(\d+)$/.exec(data))) {
+    const answer = (text) => api('answerCallbackQuery', { callback_query_id: cq.id, text }, bot);
+    const id = Number(m[1]);
+    const error = markLeaveSigned(id, chatId, cq.from, bot);
+    if (error) return answer(error);
+    await Promise.all([answer('İmza atıldı.'), updateLeaveMessages(id)]);
+    return;
+  }
 
   if ((m = /^izin:(onay|red):(\d+)$/.exec(data))) {
     const chat = String(chatId);
@@ -344,7 +413,7 @@ async function handleCallback(cq, bot = MAIN) {
     const approve = m[1] === 'onay';
     const result = service.decideLeaveRequest(id, approve, name, 'telegram');
     if (!result.ok) return answer(result.already ? 'Bu talebe zaten karar verildi — ' + result.already.decided_by : 'Talep bulunamadı.');
-    await Promise.all([answer(approve ? 'Onaylandı' : 'Reddedildi'), updateLeaveMessages(id)]);
+    await Promise.all([answer(approve ? 'Onaylandı' : 'Reddedildi'), notifyLeaveDecision(id)]);
     return null;
   }
 
@@ -666,6 +735,7 @@ function start() {
 }
 
 module.exports = {
+  notifyLeaveDecision,
   start,
   notifyLeaveRequest,
   updateLeaveMessages,

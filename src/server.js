@@ -150,10 +150,16 @@ app.get('/api/izin', (req, res) => {
   const party = sef ? 'JOIN employees e ON e.id = r.employee_id WHERE r.opened_by = ?'
     : 'LEFT JOIN employees e ON e.id = r.opened_by WHERE r.employee_id = ?';
   const talepler = db.prepare(`SELECT r.id, r.start_day, r.end_day, r.leave_type, r.work_days, r.note, r.status,
-    e.name AS ${sef ? 'ad' : 'acan'} FROM leave_requests r ${party} ORDER BY r.id DESC LIMIT 10`).all(req.employee.id).map((r) => ({
-      ...r, tur: service.leaveLabels[r.leave_type], durum: service.leaveStatuses[r.status]
+    r.signed_at, r.tg_msgs, e.name AS ${sef ? 'ad' : 'acan'} FROM leave_requests r ${party} ORDER BY r.id DESC LIMIT 10`).all(req.employee.id).map(({tg_msgs, ...r}) => ({
+      ...r, imza: service.signerCopy({tg_msgs})?.name || null, tur: service.leaveLabels[r.leave_type], durum: service.leaveStatuses[r.status]
     }));
-  res.json({ sef, rapor: belge.enabled(), ...people, talepler, turler: Object.keys(service.leaveLabels).filter((type) => type !== 'rapor') });
+  const imzaBekleyen = db.prepare(`SELECT r.id, r.start_day, r.end_day, json_extract(copy.value, '$.name') AS imza
+    FROM leave_requests r, json_each(r.tg_msgs) copy
+    WHERE r.employee_id = ? AND r.status = 'approved' AND r.kind != 'rapor' AND r.leave_type != 'rapor'
+      AND r.signed_at IS NULL AND r.end_day >= ? AND json_extract(copy.value, '$.role') = 'signer'
+    ORDER BY r.start_day, r.id`).all(req.employee.id, T.addDays(T.fmtDate(new Date()), -30));
+  res.json({ sef, rapor: belge.enabled(), ...people, ...(imzaBekleyen.length ? { imzaBekleyen } : {}),
+    talepler, turler: Object.keys(service.leaveLabels).filter((type) => type !== 'rapor') });
 });
 
 app.post('/api/izin/rapor-bilet', (req, res) => {

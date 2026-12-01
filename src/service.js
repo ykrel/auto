@@ -511,6 +511,20 @@ function rejectRequest(requestId, actor = 'admin') {
 const leaveLabels = { yillik: 'Yıllık izin', mazeret: 'Mazeret izni', ucretsiz: 'Ücretsiz izin', rapor: 'Rapor' };
 const leaveStatuses = { pending: 'Bekliyor', approved: 'Onaylandı', rejected: 'Reddedildi', cancelled: 'İptal edildi' };
 
+function configuredSigner(slug) {
+  for (const entry of (process.env.IZIN_IMZACILAR || '').split(',')) {
+    const match = /^([^:]+):([^:]+):(.+)$/.exec(entry.trim());
+    if (match && match[1].trim() === slug && /^-?\d+$/.test(match[2].trim()) && match[3].trim()) {
+      return { chat_id: match[2].trim(), name: match[3].trim() };
+    }
+  }
+  return null;
+}
+
+function signerCopy(request) {
+  return JSON.parse(request.tg_msgs).find((copy) => copy.role === 'signer');
+}
+
 function isLeaveSupervisor(employeeId) {
   return (process.env.IZIN_SEFLER || '').split(',').some((id) => id.trim() === String(employeeId));
 }
@@ -623,7 +637,14 @@ const decideLeaveRequest = db.transaction((id, approve, deciderName, source) => 
     const r = db.prepare(`SELECT r.*, e.location_id FROM leave_requests r JOIN employees e ON e.id = r.employee_id WHERE r.id = ?`).get(id);
     const ins = db.prepare(`INSERT OR IGNORE INTO leaves (employee_id, day, note, type, request_id, created_by, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)`);
-    for (const day of workingDays(r.start_day, r.end_day, getLocation(r.location_id))) {
+    const location = getLocation(r.location_id);
+    const signer = location && r.kind !== 'rapor' && r.leave_type !== 'rapor' && configuredSigner(location.slug);
+    if (signer) {
+      // Atamayı kararla birlikte sakla. Sonraki lokasyon değişikliği eski düğmeyi başka kişiye devretmez.
+      const copy = { role: 'signer', ...signer, location_id: location.id };
+      db.prepare("UPDATE leave_requests SET tg_msgs = json_insert(tg_msgs, '$[#]', json(?)) WHERE id = ?").run(JSON.stringify(copy), id);
+    }
+    for (const day of workingDays(r.start_day, r.end_day, location)) {
       ins.run(r.employee_id, day, 'talep #' + id, r.leave_type, id, actor, now);
     }
   }
@@ -632,6 +653,7 @@ const decideLeaveRequest = db.transaction((id, approve, deciderName, source) => 
 }).immediate;
 
 module.exports = {
+  signerCopy,
   leaveLabels,
   leaveStatuses,
   validDay,

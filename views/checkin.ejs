@@ -75,6 +75,7 @@
   <!-- Giriş/Çıkış butonu -->
   <section class="state-card hidden" id="s-action">
     <h2 class="center" id="action-name"></h2>
+    <div id="signature-notices" aria-live="polite"></div>
     <button class="btn btn-block" type="button" id="action-btn" style="font-size:24px;padding:20px 0;font-weight:700"></button>
     <button class="btn btn-block" type="button" id="leave-open" style="margin-top:28px">İzin talebi aç</button>
     <button class="btn btn-block hidden" type="button" id="report-open" style="margin-top:12px">Rapor yükle</button>
@@ -143,5 +144,5 @@
   <p class="small muted center" style="margin-top:18px">Saat sunucudan alınır · <%= serverTime %></p>
 </main>
 <script src="/static/js/jsqr.min.js"></script>
-<script src="/static/js/checkin.js?v=20261127-1"></script>
+<script src="/static/js/checkin.js?v=20261201-1"></script>
 <%- include('partials/foot') %>

@@ -59,6 +59,7 @@ router.get('/', (req, res) => {
   const pending = db.prepare(select + " WHERE r.status = 'pending' ORDER BY r.id").all();
   const decided = db.prepare(select + " WHERE r.status != 'pending' ORDER BY r.decided_at DESC, r.id DESC LIMIT 30").all();
   for (const row of [...pending, ...decided]) row.reportUrl = belge.viewUrl(row.file_ref, 3600);
+  for (const row of decided) row.imza = service.signerCopy(row)?.name;
   res.render('yonetim/talepler', { title: 'Talepler', pending, decided, statuses: service.leaveStatuses });
 });
 
@@ -67,7 +68,7 @@ router.post('/talep/:id/:action(onayla|reddet)', async (req, res, next) => {
     const approve = req.params.action === 'onayla';
     const result = service.decideLeaveRequest(req.params.id, approve, res.locals.session.name, 'panel');
     if (!result.ok) return redirectMessage(res, '', result.already ? 'Bu talebe zaten karar verildi — ' + result.already.decided_by : 'Talep bulunamadı.');
-    await telegram.updateLeaveMessages(req.params.id);
+    await telegram.notifyLeaveDecision(req.params.id);
     redirectMessage(res, '', approve ? 'Talep onaylandı.' : 'Talep reddedildi.');
   } catch (e) { next(e); }
 });
@@ -128,11 +129,14 @@ router.get('/izin-ekle', (req, res) => {
   res.render('yonetim/ekle', { title: 'İzin ekle', people: activePeople(), today: T.todayBusinessDay() });
 });
 
-router.post('/izin-ekle', (req, res) => {
-  const employee = db.prepare("SELECT * FROM employees WHERE id = ? AND status = 'active'").get(Number(req.body.employee_id));
-  if (!employee) return redirectMessage(res, '/izin-ekle', 'Aktif bir personel seçin.');
-  const result = service.createLeaveRequest(employee, req.body, res.locals.session.name);
-  redirectMessage(res, result.error ? '/izin-ekle' : '', result.error || 'İzin eklendi.');
+router.post('/izin-ekle', async (req, res, next) => {
+  try {
+    const employee = db.prepare("SELECT * FROM employees WHERE id = ? AND status = 'active'").get(Number(req.body.employee_id));
+    if (!employee) return redirectMessage(res, '/izin-ekle', 'Aktif bir personel seçin.');
+    const result = service.createLeaveRequest(employee, req.body, res.locals.session.name);
+    if (result.ok) await telegram.notifyLeaveDecision(result.id);
+    redirectMessage(res, result.error ? '/izin-ekle' : '', result.error || 'İzin eklendi.');
+  } catch (e) { next(e); }
 });
 
 module.exports = router;

@@ -8,6 +8,7 @@
   var COOKIE = 'pdks_token';
   var GEO_TIMEOUT = 12000;
   var reportMode = false;
+  var leaveLoad = 0;
 
   function $(id) { return document.getElementById(id); }
 
@@ -217,6 +218,7 @@
     setLeaveRole(body.izinSef);
     $('report-open').classList.toggle('hidden', !body.rapor);
     show('s-action');
+    loadLeaves(true);
   }
 
   // ES5 + Promise (eski tarayicilarda async/await butun sayfayi bozar). Token URL'ye yazilmaz, baslikla gider.
@@ -230,13 +232,37 @@
     $('leave-employee').required = !!sef;
   }
 
+  function dateLabel(day) { return day.split('-').reverse().join('.'); }
+
+  function renderSignatureNotices(requests) {
+    var notices = $('signature-notices');
+    notices.textContent = '';
+    requests.forEach(function (r) {
+      var dates = dateLabel(r.start_day);
+      if (r.start_day !== r.end_day) {
+        if (r.start_day.slice(0, 4) === r.end_day.slice(0, 4)) dates = dates.slice(0, 5);
+        dates += '–' + dateLabel(r.end_day);
+      }
+      var name = r.imza;
+      var vowels = name.toLocaleLowerCase('tr').match(/[aeıioöuü]/g) || ['e'];
+      var suffix = (/[aeıioöuü]$/i.test(name) ? 'y' : '') + (/[aıou]/.test(vowels[vowels.length - 1]) ? 'a' : 'e');
+      var box = document.createElement('p');
+      box.className = 'notice notice-warn';
+      box.textContent = dates + " tarihli izin talebiniz onaylandı. Lütfen imza için " + name + "'" + suffix + ' gidiniz.';
+      notices.appendChild(box);
+    });
+  }
+
   function renderLeaves(list, data) {
     list.textContent = data.talepler.length ? '' : 'Henüz talebiniz yok.';
     data.talepler.forEach(function (r) {
       var row = document.createElement('p');
-      var dateLabel = function (day) { return day.split('-').reverse().join('.'); };
+      var status = r.durum;
+      if (r.status === 'approved' && r.imza) {
+        status += r.signed_at ? ' · imzalandı' : ' · imza bekliyor (' + r.imza + ')';
+      }
       row.textContent = (data.sef ? r.ad + ' · ' : '') + dateLabel(r.start_day) + ' – ' + dateLabel(r.end_day) + ' · ' + r.tur +
-        ' · ' + r.work_days + ' iş günü · ' + r.durum + ' ';
+        ' · ' + r.work_days + ' iş günü · ' + status + ' ';
       if (r.status === 'pending' && (data.sef || r.acan === null)) {
         var cancel = document.createElement('button');
         cancel.type = 'button';
@@ -253,17 +279,19 @@
     });
   }
 
-  function loadLeaves() {
+  function loadLeaves(silent) {
+    var version = ++leaveLoad;
     var list = $('leave-list');
-    list.textContent = 'Talepler yükleniyor…';
+    if (!silent) list.textContent = 'Talepler yükleniyor…';
     return fetch('/api/izin', {
       credentials: 'same-origin',
       cache: 'no-store',
       headers: { 'X-PDKS-Token': loadToken() || '' }
     }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
+        if (version !== leaveLoad) return;
         if (!res.ok || !data.talepler) {
-          list.textContent = data.error || 'Talepler yüklenemedi.';
+          if (!silent) list.textContent = data.error || 'Talepler yüklenemedi.';
           return;
         }
         setLeaveRole(data.sef);
@@ -279,11 +307,19 @@
           });
         }
         renderLeaves(list, data);
+        renderSignatureNotices(data.imzaBekleyen || []);
       });
     }).catch(function () {
-      list.textContent = 'Talepler yüklenemedi. Bağlantınızı kontrol edip tekrar deneyin.';
+      if (!silent && version === leaveLoad) list.textContent = 'Talepler yüklenemedi. Bağlantınızı kontrol edip tekrar deneyin.';
     });
   }
+
+  function refreshVisibleLeaves() {
+    if (!document.hidden && (!$('s-action').classList.contains('hidden') || !$('s-leave').classList.contains('hidden'))) loadLeaves(true);
+  }
+  document.addEventListener('visibilitychange', refreshVisibleLeaves);
+  window.addEventListener('focus', refreshVisibleLeaves);
+  window.setInterval(refreshVisibleLeaves, 30000);
 
   function submitLeave(url, data, button, success) {
     button.disabled = true;
@@ -308,17 +344,18 @@
     $('leave-fields').classList.toggle('hidden', asReport);
     $('leave-file-field').classList.toggle('hidden', !asReport);
     $('leave-file').value = '';
-    if (asReport) {
-      // Rapor genelde bugün ya da geçmişte başlar; varsayılan bugün (izin formunda yarın).
-      var d = new Date();
-      var today = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
-      $('leave-start').value = today;
-      $('leave-end').value = today;
-    }
+    if (asReport) setReportDates();
     $('leave-send').textContent = asReport ? 'Raporu gönder' : 'Talebi gönder';
     $('leave-feedback').textContent = '';
     show('s-leave');
     loadLeaves();
+  }
+
+  function setReportDates() {
+    // İstanbul takvim günü (UTC+3), cihazın saat diliminden bağımsız.
+    var today = new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
+    $('leave-start').value = today;
+    $('leave-end').value = today;
   }
 
   function uploadFile(ticket, file, feedback) {
@@ -363,6 +400,7 @@
     }).then(function () {
       feedback.textContent = 'Raporunuz gönderildi.';
       $('leave-form').reset();
+      setReportDates();
       return loadLeaves();
     }).catch(function (error) {
       feedback.textContent = typeof error === 'string' && error ? error : failure;
