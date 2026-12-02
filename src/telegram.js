@@ -142,6 +142,9 @@ function leaveText(r) {
   if (r.status === 'cancelled') return text + '\n🚫 İptal edildi — ' + (r.decided_by || 'personel');
   if (r.status === 'approved' || r.status === 'rejected') {
     const when = new Date(r.decided_at);
+    if (r.status === 'approved' && r.decided_by === service.REPORT_AUTO) {
+      return text + `\n✅ Kaydedildi — ${T.fmtDateTR(T.fmtDate(when)).slice(0, 5)} ${T.fmtTime(when)}`;
+    }
     const result = r.status === 'approved' ? '✅ Onaylandı' : '❌ Reddedildi';
     text += `\n${result} — ${r.decided_by} ${T.fmtDateTR(T.fmtDate(when)).slice(0, 5)} ${T.fmtTime(when)}`;
     const signer = service.signerCopy(r);
@@ -218,14 +221,25 @@ async function notifyLeaveRequest(id) {
   const bot = botFor(r.location_id);
   if (!bot.token) return;
   const keyboard = leaveKeyboard(r);
-  await Promise.all([...panelAuth.approvers()].map(async (chatId) => {
-    const sent = await api('sendMessage', { chat_id: chatId, text: leaveText(r), reply_markup: { inline_keyboard: keyboard } }, bot);
+  const approvers = [...panelAuth.approvers()];
+  const targets = approvers.map((chatId) => ({ chatId, bot }));
+  if (r.kind === 'rapor') {
+    // Kağan 02.12: rapor Aslı'ya da gider. Alıcının başlattığı bottan gönderilir.
+    for (const recipient of service.reportRecipients()) {
+      if (approvers.includes(recipient.chat_id)) continue;
+      const via = recipient.bot === 'main' ? MAIN : locationBot(service.getLocationBySlug(recipient.bot));
+      if (via && via.token) targets.push({ chatId: recipient.chat_id, bot: via, role: 'rapor', name: recipient.name });
+    }
+  }
+  await Promise.all(targets.map(async (target) => {
+    const sent = await api('sendMessage', { chat_id: target.chatId, text: leaveText(r), reply_markup: { inline_keyboard: keyboard } }, target.bot);
     if (!sent || !sent.ok) return;
-    const copy = { chat_id: chatId, bot: bot.key, message_id: sent.result.message_id };
+    const copy = { chat_id: target.chatId, bot: target.bot.key, message_id: sent.result.message_id,
+      ...(target.role ? { role: target.role, name: target.name } : {}) };
     db.prepare("UPDATE leave_requests SET tg_msgs = json_insert(tg_msgs, '$[#]', json(?)) WHERE id = ?").run(JSON.stringify(copy), id);
     // Gonderim surerken panelden veya diger kopyadan karar verilmis olabilir.
     const current = leaveRequest(id);
-    if (current.status !== 'pending') await editLeaveCopy(current, copy);
+    if (current.status !== r.status) await editLeaveCopy(current, copy);
   }));
 }
 
@@ -603,6 +617,12 @@ async function handleUpdate(u, bot = MAIN) {
         bot
       );
     }
+    if (service.reportRecipients().some((x) => x.chat_id === chatId && x.bot === bot.key)) {
+      return api('sendMessage', { chat_id: chatId, text: 'Rapor bildirimleri bu sohbete gelir ✓ Mesaj yazmanız gerekmez.' }, bot);
+    }
+    // Rapor alıcısı gibi abone olmayan sohbetlerin kimliği buradan bulunur.
+    const from = u.message.from || {};
+    logAction('telegram', 'unknown_chat', `${[from.first_name, from.last_name].filter(Boolean).join(' ') || from.username || '-'} (${chatId}) — bot: ${bot.key}`);
     return api(
       'sendMessage',
       { chat_id: chatId, text: 'PDKS bildirim botu. Kayıt olmak için erişim kodunu gönderin.' },

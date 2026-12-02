@@ -46,7 +46,7 @@ test('PDKS rapor yükleme', async (t) => {
     const address = new URL(target);
     if (address.origin === base) return realFetch(target, options);
     assert.equal(address.origin, 'https://api.telegram.org');
-    calls.push({ method: address.pathname.split('/').pop(), ...JSON.parse(options.body) });
+    calls.push({ bot: address.pathname.split('/')[1], method: address.pathname.split('/').pop(), ...JSON.parse(options.body) });
     return { json: async () => ({ ok: true, result: { message_id: calls.length } }) };
   };
 
@@ -157,7 +157,8 @@ test('PDKS rapor yükleme', async (t) => {
     assert.deepEqual(results.map((r) => r.status).sort(), [201, 409]);
     const { id } = results.find((r) => r.status === 201).body;
     assert.deepEqual(db.prepare('SELECT kind,leave_type,file_ref,opened_by,status FROM leave_requests WHERE id=?').get(id),
-      { kind: 'rapor', leave_type: 'rapor', file_ref: file.id, opened_by: null, status: 'pending' });
+      { kind: 'rapor', leave_type: 'rapor', file_ref: file.id, opened_by: null, status: 'approved' });
+    assert.deepEqual(db.prepare('SELECT day, type FROM leaves WHERE request_id=?').all(id), [{ day: '2026-11-27', type: 'rapor' }]);
     assert.deepEqual(counts(), { nonces: 1, requests: 1 });
     assert.deepEqual(db.prepare("SELECT actor, detail FROM audit_log WHERE action='report_upload'").all(), [{ actor: 'ik-belge', detail: 'talep #' + id }]);
     assert.equal(calls.length, 1);
@@ -165,14 +166,13 @@ test('PDKS rapor yükleme', async (t) => {
     assert.match(sent.text, /\n📎 Rapor ekli/);
     assert.doesNotMatch(sent.text, /maaş|kesinti|bordro/i);
     const button = { text: '📎 Raporu aç', url: viewLink(30 * 24 * 3600) };
-    assert.deepEqual(sent.reply_markup.inline_keyboard, [[button],
-      [{ text: '✅ Onayla', callback_data: 'izin:onay:' + id }, { text: '❌ Reddet', callback_data: 'izin:red:' + id }]]);
+    assert.deepEqual(sent.reply_markup.inline_keyboard, [[button]]);
+    assert.match(sent.text, /\n✅ Kaydedildi — \d\d\.\d\d \d\d:\d\d$/);
+    assert.equal((await list()).body.talepler[0].durum, 'Kaydedildi');
     const anchor = 'href="' + viewLink(3600).replace('&', '&amp;') + '" target="_blank" rel="noopener">📎 Rapor</a>';
-    assert.ok((await panelHtml()).split('Son kararlar')[0].includes(anchor));
-    assert.equal((await post('/api/izin/' + id + '/iptal', {})).status, 200);
-    assert.equal(calls.at(-1).method, 'editMessageText');
-    assert.deepEqual(calls.at(-1).reply_markup.inline_keyboard, [[button]]);
     assert.ok((await panelHtml()).split('Son kararlar')[1].includes(anchor));
+    assert.equal((await post('/api/izin/' + id + '/iptal', {})).status, 409);
+    assert.equal(calls.length, 1);
   });
 
   await t.test('Şefin yetkisi, personelin durumu ve lokasyon kayıtta yeniden doğrulanır', async () => {
@@ -195,28 +195,56 @@ test('PDKS rapor yükleme', async (t) => {
     assert.equal(response.status, 201);
     assert.deepEqual(db.prepare('SELECT employee_id, opened_by FROM leave_requests WHERE id=?').get(response.body.id), { employee_id: 1, opened_by: 24 });
     assert.match(calls.at(-1).text, /Açan: Kişi 24/);
+    assert.match(calls.at(-1).text, /✅ Kaydedildi/);
+    assert.deepEqual(calls.at(-1).reply_markup.inline_keyboard, [[{ text: '📎 Raporu aç', url: viewLink(30 * 24 * 3600) }]]);
     const tg = require(path.join(repo, 'src/telegram'));
+    const before = calls.length;
     await tg.handleUpdate({ callback_query: { id: 'onay', data: 'izin:onay:' + response.body.id, from: { id: 101 },
       message: { chat: { id: 101 }, message_id: 1 } } }, tg.botFor(1));
-    const edit = calls.filter((call) => call.method === 'editMessageText').at(-1);
-    assert.match(edit.text, /Onaylandı/);
-    assert.deepEqual(edit.reply_markup.inline_keyboard, [[{ text: '📎 Raporu aç', url: viewLink(30 * 24 * 3600) }]]);
+    assert.equal(calls.filter((call, i) => i >= before && call.method === 'editMessageText').length, 0);
   });
 
   await t.test('Biletten sonra oluşan çakışma ve bekleyen talep sınırı kaydı engeller', async () => {
     freshWindow();
-    const { bilet } = (await ticket()).body;
+    // 27.11'de önceki testin raporu artık kayıtlı (onaysız), bu yüzden 24.11 kullanılır.
+    const { bilet } = (await ticket('2026-11-24')).body;
     const leave = (start) => post('/api/izin', { type: 'yillik', start, end: start });
-    const overlap = await leave('2026-11-27');
+    const overlap = await leave('2026-11-24');
     assert.equal(overlap.status, 201);
     assert.match((await callback(message(bilet))).body.error, /çakış/);
-    assert.match((await ticket()).body.error, /çakış/);
+    assert.match((await ticket('2026-11-24')).body.error, /çakış/);
     const other = (await ticket('2026-11-25')).body.bilet;
     freshWindow();
     for (const day of ['2026-11-30', '2026-12-01']) assert.equal((await leave(day)).status, 201);
-    assert.match((await callback(message(other))).body.error, /3 bekleyen/);
-    assert.match((await ticket('2026-11-25')).body.error, /3 bekleyen/);
-    assert.equal(db.prepare('SELECT COUNT(*) n FROM belge_nonces').get().n, 2);
+    // Rapor izin talebi değildir; 3 bekleyen talep sınırı onu engellemez.
+    assert.equal((await callback(message(other))).status, 201);
+    assert.match((await ticket('2026-11-25')).body.error, /çakış/);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM belge_nonces').get().n, 3);
     assert.equal((await post('/api/izin', { type: 'yillik', start: '2026-11-24', end: '2026-11-24' }, 'tok2')).status, 201);
+  });
+
+  await t.test('Rapor alıcısı (Aslı) bildirimi kendi botundan alır, abone olmayan sohbet kaydedilir', async () => {
+    const tg = require(path.join(repo, 'src/telegram'));
+    const start = (chatId, bot) => tg.handleUpdate({ update_id: 1, message: { chat: { id: chatId }, from: { first_name: 'Aslı' }, text: '/start' } }, bot);
+    let begin = calls.length;
+    await start(555, tg.botFor(2));
+    assert.equal(calls[begin].text, 'PDKS bildirim botu. Kayıt olmak için erişim kodunu gönderin.');
+    assert.deepEqual(db.prepare("SELECT detail FROM audit_log WHERE action='unknown_chat'").all().map((r) => r.detail), ['Aslı (555) — bot: main']);
+    process.env.IZIN_RAPOR_ALICILAR = 'main:555:Aslı Hanım, uretim:101:Kağan';
+    begin = calls.length;
+    await start(555, tg.botFor(2));
+    assert.equal(calls[begin].text, 'Rapor bildirimleri bu sohbete gelir ✓ Mesaj yazmanız gerekmez.');
+    freshWindow();
+    const { bilet } = (await ticket('2026-11-20', '2026-11-20', 'tok2')).body;
+    begin = calls.length;
+    const response = await callback(message(bilet));
+    assert.equal(response.status, 201);
+    const sends = calls.slice(begin).filter((c) => c.method === 'sendMessage');
+    assert.deepEqual(sends.map((c) => [c.bot, c.chat_id]).sort(), [['bottest-main', '101'], ['bottest-main', '555']]);
+    assert.ok(sends.every((c) => /✅ Kaydedildi/.test(c.text) && c.reply_markup.inline_keyboard.length === 1));
+    const copies = JSON.parse(db.prepare('SELECT tg_msgs FROM leave_requests WHERE id=?').get(response.body.id).tg_msgs);
+    assert.deepEqual(copies.find((c) => c.chat_id === '555'), { chat_id: '555', bot: 'main', message_id: calls.indexOf(sends.find((c) => c.chat_id === '555')) + 1, role: 'rapor', name: 'Aslı Hanım' });
+    assert.equal(calls.slice(begin).filter((c) => c.method === 'editMessageText').length, 0);
+    delete process.env.IZIN_RAPOR_ALICILAR;
   });
 });

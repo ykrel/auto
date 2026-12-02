@@ -511,6 +511,20 @@ function rejectRequest(requestId, actor = 'admin') {
 const leaveLabels = { yillik: 'Yıllık izin', mazeret: 'Mazeret izni', ucretsiz: 'Ücretsiz izin', rapor: 'Rapor' };
 const leaveStatuses = { pending: 'Bekliyor', approved: 'Onaylandı', rejected: 'Reddedildi', cancelled: 'İptal edildi' };
 
+const REPORT_AUTO = 'otomatik';
+
+// IZIN_RAPOR_ALICILAR = "bot:chatId:Görünen ad,..." (bot: 'main' ya da lokasyon slug'ı; alıcı o botu başlatmış olmalı)
+function reportRecipients() {
+  const list = [];
+  for (const entry of (process.env.IZIN_RAPOR_ALICILAR || '').split(',')) {
+    const match = /^([^:]+):([^:]+):(.+)$/.exec(entry.trim());
+    if (match && /^-?\d+$/.test(match[2].trim()) && match[3].trim()) {
+      list.push({ bot: match[1].trim(), chat_id: match[2].trim(), name: match[3].trim() });
+    }
+  }
+  return list;
+}
+
 function configuredSigner(slug) {
   for (const entry of (process.env.IZIN_IMZACILAR || '').split(',')) {
     const match = /^([^:]+):([^:]+):(.+)$/.exec(entry.trim());
@@ -657,7 +671,7 @@ function validateLeaveRequest(employee, input, panelName, upload) {
   const overlap = db.prepare(`SELECT id FROM leave_requests WHERE employee_id = ? AND status IN ('pending','approved')
     AND start_day <= ? AND end_day >= ? LIMIT 1`).get(employee.id, end, start);
   if (overlap) return { error: 'Bu tarihler bekleyen veya onaylanmış başka bir talebinizle çakışıyor.' };
-  if (panelName === null) {
+  if (panelName === null && !upload) {
     const pending = db.prepare("SELECT count(*) AS n FROM leave_requests WHERE employee_id = ? AND status = 'pending'").get(employee.id);
     if (pending.n >= 3) return { error: 'En fazla 3 bekleyen talebiniz olabilir.' };
   }
@@ -697,6 +711,8 @@ const registerReport = db.transaction((ticket, fileRef) => {
   const id = insertLeaveRequest(request, fileRef);
   db.prepare('INSERT INTO belge_nonces(nonce, created_at) VALUES (?, ?)').run(ticket.n, new Date().toISOString());
   logAction('ik-belge', 'report_upload', 'talep #' + id);
+  // Kağan 02.12: raporda onay yok; yüklenince kaydedilir, bildirim onaycılara ve rapor alıcılarına gider.
+  decideLeaveRequest(id, true, REPORT_AUTO, 'ik-belge');
   return { ok: true, id };
 }).immediate;
 
@@ -755,6 +771,8 @@ const cancelLeaveRequest = db.transaction((id, by) => {
 }).immediate;
 
 module.exports = {
+  REPORT_AUTO,
+  reportRecipients,
   cancelLeaveRequest,
   annualEntitlement,
   anniversaries,

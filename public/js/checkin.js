@@ -399,7 +399,7 @@
       if (res.status !== 200 || !res.body.bilet || !res.body.url) return Promise.reject(res.body.error);
       return uploadFile(res.body, file, feedback);
     }).then(function () {
-      feedback.textContent = 'Raporunuz gönderildi.';
+      feedback.textContent = 'Raporunuz kaydedildi.';
       $('leave-form').reset();
       setReportDates();
       return loadLeaves();
