@@ -729,7 +729,33 @@ const decideLeaveRequest = db.transaction((id, approve, deciderName, source) => 
   return { ok: true };
 }).immediate;
 
+// Bekleyen talep ya da onaylı ama defterde imzalanmamış talep iptal edilir (Kağan 02.12: imzalayana kadar
+// personel iptal edebilir). Onaylıysa yazılan izin günleri silinir. by: { employee, supervisor } ya da { admin: ad }.
+function cancellable(r) {
+  if (r.status === 'pending') return true;
+  return r.status === 'approved' && r.kind !== 'rapor' && r.leave_type !== 'rapor' && !r.signed_at && !!signerCopy(r);
+}
+
+const cancelLeaveRequest = db.transaction((id, by) => {
+  const r = db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(id);
+  if (!r) return { error: 'not_found' };
+  if (!by.admin) {
+    const own = r.opened_by == null && r.employee_id === by.employee.id;
+    const opener = by.supervisor && r.opened_by === by.employee.id;
+    if (!own && !opener) return { error: 'forbidden' };
+    if (!cancellable(r)) return { error: 'not_cancellable' };
+  } else if (r.status !== 'pending' && r.status !== 'approved') return { error: 'not_cancellable' };
+  const name = by.admin || by.employee.name;
+  db.prepare("UPDATE leave_requests SET status = 'cancelled', decided_by = ?, decided_at = ? WHERE id = ?")
+    .run(name, new Date().toISOString(), id);
+  const removed = db.prepare('DELETE FROM leaves WHERE request_id = ?').run(id).changes;
+  logAction(by.admin ? 'admin:' + by.admin : 'personel:' + name, 'leave_request_cancel',
+    `talep #${id} (${r.status}${r.status === 'approved' ? ', onaylayan ' + r.decided_by : ''}) · silinen izin günü ${removed}`);
+  return { ok: true, wasApproved: r.status === 'approved', removed };
+}).immediate;
+
 module.exports = {
+  cancelLeaveRequest,
   annualEntitlement,
   anniversaries,
   annualLeaveStatus,

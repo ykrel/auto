@@ -163,6 +163,7 @@ function signerMessage(r) {
   if (r.end_day !== r.start_day) dates += ` – ${T.fmtDateTR(r.end_day)} (${r.work_days} iş günü)`;
   let text = `✍️ İmza · İzin #${r.id}\n${r.name} · ${service.leaveLabels[r.leave_type]}\n${dates}\nİzin defterinde imzalatın.`;
   if (r.signed_at) text += `\n✍️ İmza atıldı — ${r.signed_by.replace(/^telegram:/, '')}, ${signatureTime(r.signed_at)}`;
+  if (r.status === 'cancelled') text += `\n🚫 İptal edildi — ${r.decided_by || 'personel'}. İmza gerekmez.`;
   const keyboard = r.status === 'approved' && !r.signed_at ? [[{ text: '✍️ İmza atıldı', callback_data: 'izin:imza:' + r.id }]] : [];
   return { text, reply_markup: { inline_keyboard: keyboard } };
 }

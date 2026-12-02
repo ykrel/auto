@@ -189,4 +189,44 @@ test('İzin defteri imzası', async (t) => {
     assert.ok(data.imzaBekleyen.some((r) => r.id === within));
     assert.ok(data.imzaBekleyen.every((r) => r.id !== outside));
   });
+  await t.test('İmza atılana kadar onaylı izin iptal edilir, günleri silinir, mesajlar düzenlenir', async () => {
+    const cancel = (rid, token) => realFetch(base + '/api/izin/' + rid + '/iptal', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-PDKS-Token': token }, body: '{}' });
+    let day = T.addDays(today, 20);
+    while (!T.worksOn(day, { saturday: 0 })) day = T.addDays(day, 1);
+    const leaveCount = (rid) => db.prepare('SELECT count(*) n FROM leaves WHERE request_id=?').get(rid).n;
+    const rid = pending('yillik', day);
+    await tg.notifyLeaveRequest(rid);
+    await press('onay', rid, 101);
+    assert.equal(get(rid).status, 'approved');
+    assert.equal(leaveCount(rid), 1);
+    assert.equal((await cancel(rid, 'ayse')).status, 409);
+    const start = calls.length;
+    assert.equal((await cancel(rid, 'sef')).status, 200);
+    assert.deepEqual([get(rid).status, get(rid).decided_by], ['cancelled', 'Şef']);
+    assert.equal(leaveCount(rid), 0);
+    const edits = calls.slice(start).filter((c) => c.method === 'editMessageText');
+    assert.equal(edits.length, 3);
+    for (const e of edits) {
+      assert.deepEqual(e.reply_markup.inline_keyboard, []);
+      assert.match(e.text, /🚫 İptal edildi — Şef/);
+    }
+    assert.ok(edits.some((e) => e.text.endsWith('🚫 İptal edildi — Şef. İmza gerekmez.')));
+    assert.equal(db.prepare("SELECT count(*) n FROM audit_log WHERE action='leave_request_cancel'").get().n, 1);
+    assert.ok(!((await list()).imzaBekleyen || []).some((r) => r.id === rid));
+    assertRefusal(await press('imza', rid, 303), 'Bu izin artık geçerli değil.');
+    assert.equal((await cancel(id, 'sef')).status, 409);
+    const report = pending('rapor', day);
+    db.prepare("UPDATE leave_requests SET status='approved' WHERE id=?").run(report);
+    assert.equal((await cancel(report, 'sef')).status, 409);
+    const own = db.prepare(`INSERT INTO leave_requests(employee_id,kind,leave_type,start_day,end_day,work_days,created_at)
+      VALUES (1,'izin','mazeret',?,?,1,?)`).run(day, day, new Date().toISOString()).lastInsertRowid;
+    await tg.notifyLeaveRequest(own);
+    await press('onay', own, 101);
+    assert.equal(get(own).status, 'approved');
+    assert.equal(leaveCount(own), 1);
+    assert.equal((await cancel(own, 'sef')).status, 409);
+    assert.equal((await cancel(own, 'ayse')).status, 200);
+    assert.deepEqual([get(own).status, leaveCount(own)], ['cancelled', 0]);
+  });
 });

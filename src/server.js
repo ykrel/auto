@@ -182,12 +182,9 @@ app.post('/api/izin', async (req, res, next) => {
 
 app.post('/api/izin/:id/iptal', async (req, res, next) => {
   try {
-    const id = req.params.id;
-    const changed = db.prepare(`UPDATE leave_requests SET status = 'cancelled', decided_by = ?, decided_at = ?
-      WHERE id = ? AND status = 'pending' AND ((opened_by IS NULL AND employee_id = ?) OR opened_by = ?)`)
-      .run(req.employee.name, new Date().toISOString(), id, req.employee.id,
-        service.isLeaveSupervisor(req.employee.id) ? req.employee.id : null);
-    if (!changed.changes) return res.status(409).json({ error: 'Yalnızca kendi bekleyen talebinizi iptal edebilirsiniz.' });
+    const id = Number(req.params.id);
+    const result = service.cancelLeaveRequest(id, { employee: req.employee, supervisor: service.isLeaveSupervisor(req.employee.id) });
+    if (!result.ok) return res.status(409).json({ error: 'Yalnızca kendi bekleyen ya da henüz imzalanmamış talebinizi iptal edebilirsiniz.' });
     await telegram.updateLeaveMessages(id);
     res.json({ ok: true });
   } catch (e) { next(e); }

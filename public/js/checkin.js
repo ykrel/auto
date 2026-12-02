@@ -263,13 +263,14 @@
       }
       row.textContent = (data.sef ? r.ad + ' · ' : '') + dateLabel(r.start_day) + ' – ' + dateLabel(r.end_day) + ' · ' + r.tur +
         ' · ' + r.work_days + ' iş günü · ' + status + ' ';
-      if (r.status === 'pending' && (data.sef || r.acan === null)) {
+      var unsigned = r.status === 'approved' && r.imza && !r.signed_at;
+      if ((r.status === 'pending' || unsigned) && (data.sef || r.acan === null)) {
         var cancel = document.createElement('button');
         cancel.type = 'button';
         cancel.className = 'btn btn-sm btn-ghost';
         cancel.textContent = 'İptal et';
         cancel.onclick = function () {
-          if (window.confirm('Bu izin talebini iptal etmek istiyor musunuz?')) {
+          if (window.confirm(unsigned ? 'Onaylanmış bu izni iptal etmek istiyor musunuz?' : 'Bu izin talebini iptal etmek istiyor musunuz?')) {
             submitLeave('/api/izin/' + r.id + '/iptal', {}, cancel, 'Talebiniz iptal edildi.');
           }
         };
