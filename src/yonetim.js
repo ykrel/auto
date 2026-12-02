@@ -59,8 +59,17 @@ router.get('/', (req, res) => {
   const pending = db.prepare(select + " WHERE r.status = 'pending' ORDER BY r.id").all();
   const decided = db.prepare(select + " WHERE r.status != 'pending' ORDER BY r.decided_at DESC, r.id DESC LIMIT 30").all();
   for (const row of [...pending, ...decided]) row.reportUrl = belge.viewUrl(row.file_ref, 3600);
+  const today = T.todayBusinessDay();
+  for (const row of pending) {
+    if (row.leave_type !== 'yillik') continue;
+    const status = service.annualLeaveStatus(row.employee_id, today);
+    if (status?.hasOpening) {
+      row.remaining = status.remaining;
+      row.after = service.afterRequest(status, row).remaining;
+    }
+  }
   for (const row of decided) row.imza = service.signerCopy(row)?.name;
-  res.render('yonetim/talepler', { title: 'Talepler', pending, decided, statuses: service.leaveStatuses });
+  res.render('yonetim/talepler', { title: 'Talepler', pending, decided, statuses: service.leaveStatuses, formatDays: service.formatDays });
 });
 
 router.post('/talep/:id/:action(onayla|reddet)', async (req, res, next) => {
@@ -95,21 +104,6 @@ router.get('/takvim', (req, res) => {
   res.render('yonetim/takvim', { title: 'İzin takvimi', month, dates, totals });
 });
 
-function annualBalance(hire, today, employeeId) {
-  if (!hire) return null;
-  const year = Number(today.slice(0, 4));
-  const anniversary = (y) => {
-    const day = y + hire.slice(4);
-    return service.validDay(day) ? day : y + '-02-28';
-  };
-  const last = anniversary(year) > today ? anniversary(year - 1) : anniversary(year);
-  const years = Math.max(0, Number(last.slice(0, 4)) - Number(hire.slice(0, 4)));
-  const granted = years < 1 ? 0 : years <= 5 ? 14 : years < 15 ? 20 : 26;
-  const used = db.prepare("SELECT COUNT(*) n FROM leaves WHERE employee_id = ? AND type = 'yillik' AND day BETWEEN ? AND ?")
-    .get(employeeId, last < hire ? hire : last, today).n;
-  return { years, granted, used, remaining: granted - used };
-}
-
 router.get('/kisiler', (req, res) => {
   const today = T.todayBusinessDay();
   const from = today.slice(0, 4) + '-01-01';
@@ -118,11 +112,11 @@ router.get('/kisiler', (req, res) => {
   const groups = new Map();
   for (const person of people) {
     person.counts = Object.fromEntries(counts.all(person.id, from, today).map((r) => [r.type || 'belirtilmemis', r.n]));
-    person.balance = annualBalance(person.hire_date, today, person.id);
+    person.balance = service.annualLeaveStatus(person.id, today);
     if (!groups.has(person.location_id)) groups.set(person.location_id, []);
     groups.get(person.location_id).push(person);
   }
-  res.render('yonetim/kisiler', { title: 'Kişiler', groups, year: today.slice(0, 4) });
+  res.render('yonetim/kisiler', { title: 'Kişiler', groups, year: today.slice(0, 4), formatDays: service.formatDays });
 });
 
 router.get('/izin-ekle', (req, res) => {

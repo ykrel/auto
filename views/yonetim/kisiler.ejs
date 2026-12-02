@@ -8,9 +8,12 @@
       <% for (const p of people) { %>
         <h3><%= p.name %></h3>
         <p><%= Object.entries({ ...leaveLabels, belirtilmemis: 'Tür belirtilmemiş' }).map(([key, label]) => label + ' ' + (p.counts[key] || 0) + ' gün').join(' · ') %></p>
-        <% if (p.balance) { %>
-          <p>İşe giriş <%= T.fmtDateTR(p.hire_date) %> · Kıdem <%= p.balance.years %> yıl<br>
-            Yıllık izin hakkı <%= p.balance.granted %> gün · Son yıldönümünden beri kullanılan <%= p.balance.used %> gün · Kalan <%= p.balance.remaining %> gün</p>
+        <% const b = p.balance; if (b) { %>
+          <p>İşe giriş <%= T.fmtDateTR(b.hire) %> · Kıdem <%= b.years %> yıl · Yıllık hak <%= formatDays(b.grant) %> gün</p>
+          <% if (b.hasOpening) { %>
+            <p><span<% if (b.remaining < 0) { %> class="late"<% } %>>Kalan <%= formatDays(b.remaining) %> gün</span><% if (b.planned) { %> · onaylı ileri tarihli <%= formatDays(b.planned) %> gün<% } %></p>
+            <p class="small muted">Sonraki hak <%= T.fmtDateTR(b.nextAnniversary) %> (+<%= formatDays(b.nextGrant) %>) · Açılış <%= T.fmtDateTR(b.opening.asOf) %>: <%= formatDays(b.opening.days) %> gün</p>
+          <% } else { %><p>Kalan: defterden açılış girilmedi</p><% } %>
         <% } else { %><p class="muted">İşe giriş tarihi girilmemiş.</p><% } %>
       <% } %>
     </section>

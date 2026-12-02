@@ -60,6 +60,7 @@
                   <% }); %>
                 </select>
                 <label>İşe giriş <input type="date" name="hire_date" value="<%= e.hire_date || '' %>"></label>
+                <label>Doğum tarihi <input type="date" name="birth_date" value="<%= e.birth_date || '' %>"></label>
                 <input type="time" name="shift_start" value="<%= e.shift_start || '' %>" title="Kişiye özel mesai başlangıcı (boşsa lokasyonunki)">
                 <select name="status">
                   <option value="active" <%= e.status === 'active' ? 'selected' : '' %>>Aktif</option>

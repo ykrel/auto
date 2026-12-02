@@ -7,6 +7,7 @@
       <h3><%= r.name %> · <%= r.location || 'Lokasyon belirtilmemiş' %></h3>
       <% if (r.opened_by != null) { %><p>Açan: <%= r.acan %> (şef)</p><% } %>
       <p><%= leaveLabels[r.leave_type] %> · <%= T.fmtDateTR(r.start_day) %> – <%= T.fmtDateTR(r.end_day) %> · <%= r.work_days %> iş günü</p>
+      <% if (r.remaining != null) { %><p>Kalan <%= formatDays(r.remaining) %> → talepten sonra <%= formatDays(r.after) %></p><% } %>
       <% if (r.note) { %><p><%= r.note %></p><% } %>
       <% if (r.reportUrl) { %><p><a href="<%= r.reportUrl %>" target="_blank" rel="noopener">📎 Rapor</a></p><% } %>
       <p class="small muted">Talep #<%= r.id %> · <%= T.fmtDateTime(new Date(r.created_at)) %></p>

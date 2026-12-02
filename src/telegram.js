@@ -98,12 +98,45 @@ function leaveRequest(id) {
     LEFT JOIN locations l ON l.id = e.location_id WHERE r.id = ?`).get(id);
 }
 
+function grantDate(day) {
+  // Tarihin son eki yılın okunuşuna göre değişir (2026'da, 2027'de, 2030'da).
+  const year = Number(day.slice(0, 4));
+  const units = ['', 'de', 'de', 'te', 'te', 'te', 'da', 'de', 'de', 'da'];
+  const tens = ['de', 'da', 'de', 'da', 'ta', 'de', 'ta', 'te', 'de', 'da'];
+  return T.fmtDateTR(day) + "'" + (units[year % 10] || tens[Math.floor(year / 10) % 10]);
+}
+
+function leaveBalanceLine(r) {
+  if (r.leave_type !== 'yillik') return '';
+  try {
+    const status = service.annualLeaveStatus(r.employee_id);
+    if (!status?.hasOpening) return '';
+    const { formatDays } = service;
+    let line = `\n🗓 Kalan ${formatDays(status.remaining)} gün`;
+    if (status.planned) line += ` (onaylı ileri tarihli ${formatDays(status.planned)})`;
+    if (r.status === 'pending') {
+      const after = service.afterRequest(status, r);
+      line += ` · bu talepten sonra ${formatDays(after.remaining)} gün`;
+      if (after.anniversaries.length) {
+        const grants = after.anniversaries.map(({ day, grant }) => grantDate(day) + ' +' + formatDays(grant));
+        line += ' (' + grants.join(', ') + ' dahil)';
+      }
+      if (after.remaining < 0) line += ' ⚠️ hakkı aşıyor';
+    }
+    return line;
+  } catch (err) {
+    console.error('İzin bakiyesi hesaplanamadı, talep #' + r.id, err.message);
+    return '';
+  }
+}
+
 function leaveText(r) {
   const weekdays = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt'];
   const dayLabel = (day) => T.fmtDateTR(day).slice(0, 5) + ' ' + weekdays[T.weekdayOf(day)];
   let text = `${r.kind === 'rapor' ? '📎 Rapor' : '📝 İzin talebi'} #${r.id}\n${r.name} · ${r.location_name || 'Lokasyon belirtilmemiş'}\n` +
     (r.opened_by != null ? `Açan: ${r.acan} (şef)\n` : '') +
     `${dayLabel(r.start_day)} – ${dayLabel(r.end_day)} (${r.work_days} iş günü)\n${service.leaveLabels[r.leave_type]}`;
+  text += leaveBalanceLine(r);
   if (r.note) text += '\nNot: ' + r.note;
   if (r.file_ref) text += '\n📎 Rapor ekli';
   if (r.status === 'cancelled') return text + '\n🚫 İptal edildi — ' + (r.decided_by || 'personel');

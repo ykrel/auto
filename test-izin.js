@@ -294,13 +294,17 @@ test('PDKS izin işlemleri', async (t) => {
     let html = await (await panel('/kisiler')).text();
     assert.match(html, /Yıllık izin 2 gün/);
     assert.match(html, /Kıdem 5 yıl/);
-    assert.match(html, /Yıllık izin hakkı 14 gün · Son yıldönümünden beri kullanılan 1 gün · Kalan 13 gün/);
+    assert.match(html, /Yıllık hak 14 gün/);
+    assert.match(html, /Kalan: defterden açılış girilmedi/);
     assert.match(html, /İşe giriş tarihi girilmemiş/);
+    service.setLeaveOpening(1, '2026-11-26', 0, 'Yıldönümü sabahı', 'test');
+    html = await (await panel('/kisiler')).text();
+    assert.match(html, /Kalan 13 gün/);
     for (const [hire, years, granted] of [['2026-11-25', 0, 0], ['2025-11-26', 1, 14], ['2020-11-26', 6, 20], ['2011-11-26', 15, 26]]) {
       db.prepare('UPDATE employees SET hire_date=? WHERE id=1').run(hire);
       html = await (await panel('/kisiler')).text();
       assert.ok(html.includes('Kıdem ' + years + ' yıl'));
-      assert.ok(html.includes('Yıllık izin hakkı ' + granted + ' gün'));
+      assert.ok(html.includes('Yıllık hak ' + granted + ' gün'));
     }
   });
 

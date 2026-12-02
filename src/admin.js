@@ -154,14 +154,19 @@ router.post('/personel/:id/guncelle', (req, res) => {
     flash(req, res, 'err', 'Geçerli bir işe giriş tarihi girin.');
     return res.redirect('/admin/personel');
   }
+  const birthDate = req.body.birth_date === undefined ? employee.birth_date : req.body.birth_date || null;
+  if (birthDate && !service.validDay(birthDate)) {
+    flash(req, res, 'err', 'Geçerli bir doğum tarihi girin.');
+    return res.redirect('/admin/personel');
+  }
   const clash = db.prepare('SELECT id FROM employees WHERE phone = ? AND id != ?').get(phone, id);
   if (clash) {
     flash(req, res, 'err', 'Bu telefon numarasi baska bir personelde kayitli.');
     return res.redirect('/admin/personel');
   }
 
-  db.prepare('UPDATE employees SET name = ?, phone = ?, status = ?, location_id = ?, shift_start = ?, hire_date = ? WHERE id = ?')
-    .run(name, phone, status, locationId, shift, hireDate, id);
+  db.prepare('UPDATE employees SET name = ?, phone = ?, status = ?, location_id = ?, shift_start = ?, hire_date = ?, birth_date = ? WHERE id = ?')
+    .run(name, phone, status, locationId, shift, hireDate, birthDate, id);
   if (status === 'passive') {
     db.prepare('UPDATE devices SET active = 0, revoked_at = ? WHERE employee_id = ? AND active = 1')
       .run(new Date().toISOString(), id);

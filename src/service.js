@@ -540,6 +540,83 @@ function validDay(day) {
   return typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && T.addDays(day, 0) === day;
 }
 
+function anniversaryInYear(start, year) {
+  const day = year + start.slice(4);
+  return start.endsWith('-02-29') && !validDay(day) ? year + '-02-28' : day;
+}
+
+function completedYears(start, day) {
+  const year = Number(day.slice(0, 4));
+  const years = year - Number(start.slice(0, 4));
+  return Math.max(0, day < anniversaryInYear(start, year) ? years - 1 : years);
+}
+
+function annualEntitlement(hireDay, onDay, birthDay) {
+  const years = completedYears(hireDay, onDay);
+  if (!years) return 0;
+  if (years >= 15) return 26;
+  if (years >= 6) return 20;
+  if (birthDay) {
+    const age = completedYears(birthDay, onDay);
+    if (age <= 18 || age >= 50) return 20;
+  }
+  return 14;
+}
+
+function anniversaries(hireDay, fromDay, toDay) {
+  const firstYear = Math.max(Number(hireDay.slice(0, 4)) + 1, Number(fromDay.slice(0, 4)));
+  const lastYear = Number(toDay.slice(0, 4));
+  const days = [];
+  for (let year = firstYear; year <= lastYear; year++) {
+    const day = anniversaryInYear(hireDay, year);
+    if (fromDay <= day && day <= toDay) days.push(day);
+  }
+  return days;
+}
+
+function annualLeaveStatus(employeeId, today = T.todayBusinessDay()) {
+  const row = db.prepare(`SELECT e.hire_date AS hire, e.birth_date AS birth, o.as_of AS asOf, o.days
+    FROM employees e LEFT JOIN leave_openings o ON o.employee_id = e.id WHERE e.id = ?`).get(employeeId);
+  if (!row?.hire) return null;
+  const { hire, birth, asOf, days } = row;
+  const years = completedYears(hire, today);
+  const nextAnniversary = anniversaryInYear(hire, Number(hire.slice(0, 4)) + years + 1);
+  const status = { hasOpening: asOf != null, hire, years, grant: annualEntitlement(hire, today, birth),
+    nextAnniversary, nextGrant: annualEntitlement(hire, nextAnniversary, birth) };
+  if (!status.hasOpening) return status;
+
+  const granted = anniversaries(hire, asOf, today).reduce((sum, day) => sum + annualEntitlement(hire, day, birth), 0);
+  const { used, planned } = db.prepare(`SELECT COUNT(*) FILTER (WHERE day BETWEEN @asOf AND @today) AS used,
+    COUNT(*) FILTER (WHERE day > @today) AS planned FROM leaves WHERE employee_id = @employeeId AND type = 'yillik'`)
+    .get({ employeeId, asOf, today });
+  return { ...status, opening: { asOf, days }, granted, used, planned, remaining: days + granted - used };
+}
+
+function afterRequest(status, request) {
+  const days = anniversaries(status.hire, status.nextAnniversary, request.end_day);
+  // İlk hak bakiyede hazırdır. Daha uzun bir aralıkta yaşı her yıldönümünde yeniden hesapla.
+  const birth = days.length > 1
+    ? db.prepare('SELECT birth_date FROM employees WHERE id = ?').get(request.employee_id).birth_date : null;
+  const grants = days.map((day) => ({ day, grant: day === status.nextAnniversary
+    ? status.nextGrant : annualEntitlement(status.hire, day, birth) }));
+  const remaining = grants.reduce((sum, item) => sum + item.grant, status.remaining - status.planned - request.work_days);
+  return { remaining, anniversaries: grants };
+}
+
+const setLeaveOpening = db.transaction((employeeId, asOf, days, note, by) => {
+  if (!validDay(asOf) || !Number.isFinite(days)) throw new Error('Geçerli bir açılış tarihi ve gün sayısı girin.');
+  const previous = db.prepare('SELECT * FROM leave_openings WHERE employee_id = ?').get(employeeId) || null;
+  const current = db.prepare(`INSERT INTO leave_openings (employee_id, as_of, days, note, set_by, set_at)
+    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(employee_id) DO UPDATE SET as_of = excluded.as_of, days = excluded.days,
+    note = excluded.note, set_by = excluded.set_by, set_at = excluded.set_at RETURNING *`)
+    .get(employeeId, asOf, days, note ?? null, by, new Date().toISOString());
+  logAction(by, 'leave_opening', JSON.stringify({ previous, current }));
+}).immediate;
+
+function formatDays(days) {
+  return String(days).replace('.', ',');
+}
+
 function workingDays(start, end, location) {
   const days = [];
   for (let day = start; day <= end; day = T.addDays(day, 1)) {
@@ -653,6 +730,12 @@ const decideLeaveRequest = db.transaction((id, approve, deciderName, source) => 
 }).immediate;
 
 module.exports = {
+  annualEntitlement,
+  anniversaries,
+  annualLeaveStatus,
+  afterRequest,
+  setLeaveOpening,
+  formatDays,
   signerCopy,
   leaveLabels,
   leaveStatuses,

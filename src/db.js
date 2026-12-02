@@ -103,6 +103,15 @@ CREATE TABLE IF NOT EXISTS leaves (
   UNIQUE(employee_id, day)
 );
 
+CREATE TABLE IF NOT EXISTS leave_openings (
+  employee_id INTEGER PRIMARY KEY REFERENCES employees(id),
+  as_of TEXT NOT NULL,
+  days REAL NOT NULL,
+  note TEXT,
+  set_by TEXT,
+  set_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS leave_requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
@@ -152,6 +161,7 @@ if (!leaveCols.includes('type')) db.exec('ALTER TABLE leaves ADD COLUMN type TEX
 if (!leaveCols.includes('request_id')) db.exec('ALTER TABLE leaves ADD COLUMN request_id INTEGER REFERENCES leave_requests(id)');
 const employeeCols = db.prepare('PRAGMA table_info(employees)').all().map((c) => c.name);
 if (!employeeCols.includes('hire_date')) db.exec('ALTER TABLE employees ADD COLUMN hire_date TEXT');
+if (!employeeCols.includes('birth_date')) db.exec('ALTER TABLE employees ADD COLUMN birth_date TEXT');
 const checkinCols = db.prepare('PRAGMA table_info(checkins)').all().map((c) => c.name);
 if (!checkinCols.includes('excused')) db.exec('ALTER TABLE checkins ADD COLUMN excused INTEGER NOT NULL DEFAULT 0');
 if (!checkinCols.includes('excused_by')) db.exec('ALTER TABLE checkins ADD COLUMN excused_by TEXT');
