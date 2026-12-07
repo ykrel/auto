@@ -15,6 +15,10 @@
  *   lokasyonun mesaisine gore isler. Lokasyonun kendi botu olabilir (env TELEGRAM_BOT_TOKEN_<SLUG>,
  *   orn. TELEGRAM_BOT_TOKEN_URETIM): o lokasyonun bildirimleri yalniz o bottan, o botun abonelerine gider.
  *   Botu olmayan lokasyonlar ana bottan gider. Abonelik her botta ayri (ayni erisim kodu).
+ *
+ * TELEGRAM_BOT_TOKEN_IZIN tanımlıysa tüm lokasyonların izin, imza ve rapor mesajları izin botundan
+ * gider. Bu bot izin düğmelerini ve /panel komutunu işler. Eski mesajlar gönderildikleri botla
+ * güncellenir. Token verilmezse izin bildirimleri mevcut botlardan gönderilir.
  */
 
 const { db, logAction } = require('./db');
@@ -27,6 +31,7 @@ const belge = require('./belge');
 const TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const JOIN_CODE = (process.env.TELEGRAM_JOIN_CODE || '').trim();
 const MAIN = { key: 'main', token: TOKEN, location: null, offset: 0 };
+const IZIN = { key: 'izin', token: process.env.TELEGRAM_BOT_TOKEN_IZIN || '', location: null, offset: 0 };
 
 function esc(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -50,7 +55,7 @@ async function api(method, payload, bot = MAIN) {
 const locationBots = new Map(); // slug -> bot (offset korunur)
 
 function locationBot(location) {
-  if (!location || !location.slug) return null;
+  if (!location || !location.slug || location.slug.toUpperCase() === 'IZIN') return null;
   const token = process.env['TELEGRAM_BOT_TOKEN_' + location.slug.toUpperCase().replace(/-/g, '_')] || '';
   if (!token) return null;
   let bot = locationBots.get(location.slug);
@@ -69,8 +74,19 @@ function botFor(locationId) {
   return locationBot(loc) || MAIN;
 }
 
+function leaveBotFor(locationId) {
+  return IZIN.token ? IZIN : botFor(locationId);
+}
+
+function botByKey(key) {
+  if (key === 'main') return MAIN;
+  if (key === 'izin') return IZIN;
+  return locationBot(service.getLocationBySlug(key));
+}
+
 function allBots() {
   const bots = MAIN.token ? [MAIN] : [];
+  if (IZIN.token) bots.push(IZIN);
   for (const loc of db.prepare('SELECT * FROM locations WHERE active = 1').all()) {
     const b = locationBot(loc);
     if (b) bots.push(b);
@@ -182,7 +198,7 @@ function leaveKeyboard(r) {
 
 async function editLeaveCopy(r, copy) {
   if (copy.message_id == null) return;
-  const bot = copy.bot === 'main' ? MAIN : locationBot(service.getLocationBySlug(copy.bot));
+  const bot = botByKey(copy.bot);
   if (bot && bot.token) {
     const message = copy.role === 'signer' ? signerMessage(r)
       : { text: leaveText(r), reply_markup: { inline_keyboard: leaveKeyboard(r) } };
@@ -204,7 +220,7 @@ async function notifyLeaveDecision(id) {
   const index = copies.findIndex((copy) => copy.role === 'signer');
   const copy = copies[index];
   if (!copy || copy.message_id != null || r.status !== 'approved' || r.signed_at) return;
-  const bot = botFor(copy.location_id);
+  const bot = leaveBotFor(copy.location_id);
   if (!bot.token) return;
   const sent = await api('sendMessage', { chat_id: copy.chat_id, ...signerMessage(r) }, bot);
   if (!sent || !sent.ok) return;
@@ -218,16 +234,16 @@ async function notifyLeaveDecision(id) {
 
 async function notifyLeaveRequest(id) {
   const r = leaveRequest(id);
-  const bot = botFor(r.location_id);
+  const bot = leaveBotFor(r.location_id);
   if (!bot.token) return;
   const keyboard = leaveKeyboard(r);
   const approvers = [...panelAuth.approvers()];
   const targets = approvers.map((chatId) => ({ chatId, bot }));
   if (r.kind === 'rapor') {
-    // Kağan 02.12: rapor Aslı'ya da gider. Alıcının başlattığı bottan gönderilir.
+    // Ayrı izin botu yoksa rapor alıcısının yapılandırılmış botunu kullan.
     for (const recipient of service.reportRecipients()) {
       if (approvers.includes(recipient.chat_id)) continue;
-      const via = recipient.bot === 'main' ? MAIN : locationBot(service.getLocationBySlug(recipient.bot));
+      const via = IZIN.token ? IZIN : botByKey(recipient.bot);
       if (via && via.token) targets.push({ chatId: recipient.chat_id, bot: via, role: 'rapor', name: recipient.name });
     }
   }
@@ -408,6 +424,10 @@ const SELF_ERROR = 'err: person cannot be same';
 
 function isSelf(chatId, bot, employeeId) {
   if (!chatId || !employeeId) return false;
+  if (bot.key === 'izin') {
+    return !!db.prepare('SELECT 1 FROM telegram_subs WHERE chat_id = ? AND employee_id = ? LIMIT 1')
+      .get(String(chatId), Number(employeeId));
+  }
   const sub = db.prepare('SELECT employee_id FROM telegram_subs WHERE chat_id = ? AND bot = ?').get(String(chatId), bot.key);
   return !!(sub && sub.employee_id && sub.employee_id === Number(employeeId));
 }
@@ -424,7 +444,7 @@ const markLeaveSigned = db.transaction((id, chatId, from, bot) => {
   const signer = r && service.signerCopy(r);
   const chat = String(chatId);
   if (!from || (signer && (signer.chat_id !== chat || (chatId > 0 && String(from.id) !== chat) ||
-      (signer.bot || botFor(signer.location_id).key) !== bot.key))) return 'Bu düğme size ait değil.';
+      (signer.bot || leaveBotFor(signer.location_id).key) !== bot.key))) return 'Bu düğme size ait değil.';
   if (!r || r.status !== 'approved') return 'Bu izin artık geçerli değil.';
   if (!signer) return 'Bu düğme size ait değil.';
   if (isSelf(chat, bot, r.employee_id) || (chatId < 0 && isSelf(from.id, bot, r.employee_id))) return SELF_ERROR;
@@ -463,6 +483,10 @@ async function handleCallback(cq, bot = MAIN) {
     if (!result.ok) return answer(result.already ? 'Bu talebe zaten karar verildi — ' + result.already.decided_by : 'Talep bulunamadı.');
     await Promise.all([answer(approve ? 'Onaylandı' : 'Reddedildi'), notifyLeaveDecision(id)]);
     return null;
+  }
+
+  if (bot.key === 'izin') {
+    return api('answerCallbackQuery', { callback_query_id: cq.id, text: 'Bu düğme bu botta çalışmaz.' }, bot);
   }
 
   if ((m = /^excuse:(\d+)$/.exec(data))) {
@@ -567,12 +591,24 @@ async function handleTimeReply(u, bot = MAIN) {
   return true;
 }
 
+function logUnknownChat(from, chatId, bot) {
+  const name = [from.first_name, from.last_name].filter(Boolean).join(' ') || from.username || '-';
+  logAction('telegram', 'unknown_chat', `${name} (${chatId}) — bot: ${bot.key}`);
+}
+
+function leaveGreeting(chatId) {
+  if (panelAuth.approvers().has(chatId)) return 'İzin talepleri bu sohbete gelir ✓ Panel: /panel';
+  if (service.configuredSigners().some((s) => s.chat_id === chatId)) return 'İmza bildirimleri bu sohbete gelir ✓';
+  if (service.reportRecipients().some((r) => r.chat_id === chatId)) return 'Rapor bildirimleri bu sohbete gelir ✓';
+  return 'Şile Bezi izin bildirim botu.';
+}
+
 async function handleUpdate(u, bot = MAIN) {
   if (u.callback_query) return handleCallback(u.callback_query, bot);
 
-  if (u.message && u.message.chat && typeof u.message.text === 'string') {
+  if (u.message && u.message.chat && (typeof u.message.text === 'string' || bot.key === 'izin')) {
     const chatId = String(u.message.chat.id);
-    const text = u.message.text.trim();
+    const text = (u.message.text || '').trim();
     if (/^\/panel(@\w+)?$/i.test(text)) {
       let message = 'Bu komut yalnız yöneticiler için';
       if (panelAuth.approvers().has(chatId) && String(u.message.from && u.message.from.id) === chatId) {
@@ -580,6 +616,10 @@ async function handleUpdate(u, bot = MAIN) {
         message = 'Yönetici paneli (10 dakika geçerli, tek kullanımlık)\n' + link;
       }
       return api('sendMessage', { chat_id: chatId, text: message, link_preview_options: { is_disabled: true } }, bot);
+    }
+    if (bot.key === 'izin') {
+      logUnknownChat(u.message.from || {}, chatId, bot);
+      return api('sendMessage', { chat_id: chatId, text: leaveGreeting(chatId) }, bot);
     }
     if (u.message.reply_to_message && (await handleTimeReply(u, bot))) return null;
     const known = db.prepare('SELECT 1 FROM telegram_subs WHERE chat_id = ? AND bot = ?').get(chatId, bot.key);
@@ -621,8 +661,7 @@ async function handleUpdate(u, bot = MAIN) {
       return api('sendMessage', { chat_id: chatId, text: 'Rapor bildirimleri bu sohbete gelir ✓ Mesaj yazmanız gerekmez.' }, bot);
     }
     // Rapor alıcısı gibi abone olmayan sohbetlerin kimliği buradan bulunur.
-    const from = u.message.from || {};
-    logAction('telegram', 'unknown_chat', `${[from.first_name, from.last_name].filter(Boolean).join(' ') || from.username || '-'} (${chatId}) — bot: ${bot.key}`);
+    logUnknownChat(u.message.from || {}, chatId, bot);
     return api(
       'sendMessage',
       { chat_id: chatId, text: 'PDKS bildirim botu. Kayıt olmak için erişim kodunu gönderin.' },
@@ -669,7 +708,9 @@ function ictimaText(bot, now = new Date()) {
 
 // Komut menusu (botun "/" listesinde gorunur)
 function setCommands(bot) {
-  return api('setMyCommands', { commands: [{ command: 'ictima', description: 'Şu an içeride kimler var' }, { command: 'panel', description: 'İzin yönetim paneli' }] }, bot);
+  const commands = [{ command: 'panel', description: 'İzin yönetim paneli' }];
+  if (bot.key !== 'izin') commands.unshift({ command: 'ictima', description: 'Şu an içeride kimler var' });
+  return api('setMyCommands', { commands }, bot);
 }
 
 // --- Uzun sorgulama dongusu ---
@@ -783,8 +824,10 @@ function start() {
     setCommands(bot);
     poll(bot);
   }
-  setInterval(morningTick, 30000);
-  setInterval(eveningTick, 30000);
+  if (bots.some((bot) => bot.key !== 'izin')) {
+    setInterval(morningTick, 30000);
+    setInterval(eveningTick, 30000);
+  }
   console.log(`Telegram botu aktif (bildirim + mucbir/cikis butonlari): ${bots.map((b) => b.key).join(', ')}`);
 }
 
@@ -811,5 +854,6 @@ module.exports = {
   notifySharedDevice,
   reportSent,
   activeLocations,
+  leaveBotFor,
   botFor
 };

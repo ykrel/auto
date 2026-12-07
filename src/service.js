@@ -513,26 +513,29 @@ const leaveStatuses = { pending: 'Bekliyor', approved: 'Onaylandı', rejected: '
 
 const REPORT_AUTO = 'otomatik';
 
-// IZIN_RAPOR_ALICILAR = "bot:chatId:Görünen ad,..." (bot: 'main' ya da lokasyon slug'ı; alıcı o botu başlatmış olmalı)
-function reportRecipients() {
+// Rapor alıcılarında ilk alan bot anahtarı, imzacılarda lokasyon slug'ıdır.
+function configuredRecipients(setting, scopeKey) {
   const list = [];
-  for (const entry of (process.env.IZIN_RAPOR_ALICILAR || '').split(',')) {
+  for (const entry of (setting || '').split(',')) {
     const match = /^([^:]+):([^:]+):(.+)$/.exec(entry.trim());
     if (match && /^-?\d+$/.test(match[2].trim()) && match[3].trim()) {
-      list.push({ bot: match[1].trim(), chat_id: match[2].trim(), name: match[3].trim() });
+      list.push({ [scopeKey]: match[1].trim(), chat_id: match[2].trim(), name: match[3].trim() });
     }
   }
   return list;
 }
 
+function reportRecipients() {
+  return configuredRecipients(process.env.IZIN_RAPOR_ALICILAR, 'bot');
+}
+
+function configuredSigners() {
+  return configuredRecipients(process.env.IZIN_IMZACILAR, 'slug');
+}
+
 function configuredSigner(slug) {
-  for (const entry of (process.env.IZIN_IMZACILAR || '').split(',')) {
-    const match = /^([^:]+):([^:]+):(.+)$/.exec(entry.trim());
-    if (match && match[1].trim() === slug && /^-?\d+$/.test(match[2].trim()) && match[3].trim()) {
-      return { chat_id: match[2].trim(), name: match[3].trim() };
-    }
-  }
-  return null;
+  const signer = configuredSigners().find((s) => s.slug === slug);
+  return signer && { chat_id: signer.chat_id, name: signer.name };
 }
 
 function signerCopy(request) {
@@ -773,6 +776,7 @@ const cancelLeaveRequest = db.transaction((id, by) => {
 module.exports = {
   REPORT_AUTO,
   reportRecipients,
+  configuredSigners,
   cancelLeaveRequest,
   annualEntitlement,
   anniversaries,
