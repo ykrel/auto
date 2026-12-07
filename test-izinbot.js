@@ -105,13 +105,13 @@ test('Telegram izin botu', async (t) => {
     }
   });
 
-  await t.test('Rapor kaydı iki onaycıya ve main yapılandırmalı rapor alıcısına izin botundan gider', async () => {
+  await t.test('Rapor kaydı onaycılara izin botundan, main yapılandırmalı rapor alıcısına kendi botundan gider', async () => {
     const day = '2026-12-07';
     const r = service.registerReport({ n: 'test-rapor', by: null, emp: 2, s: day, e: day }, 'a'.repeat(32));
     assert.equal(r.ok, true, r.error);
     await tg.notifyLeaveRequest(r.id);
-    assert.deepEqual(routes(calls, 'sendMessage'), [['101', 'T_IZIN'], ['202', 'T_IZIN'], ['404', 'T_IZIN']]);
-    assert.ok(copies(r.id).every((c) => c.bot === 'izin'));
+    assert.deepEqual(routes(calls, 'sendMessage'), [['101', 'T_IZIN'], ['202', 'T_IZIN'], ['404', 'T_MAIN']]);
+    assert.deepEqual(copies(r.id).map((c) => [c.chat_id, c.bot]).sort(), [['101', 'izin'], ['202', 'izin'], ['404', 'main']]);
     assert.equal(copies(r.id).find((c) => c.chat_id === '404').role, 'rapor');
   });
 
@@ -156,7 +156,7 @@ test('Telegram izin botu', async (t) => {
 
   await t.test('/start rolü karşılar ve sohbeti kaydeder, /panel onaycıya geçerli bağlantı verir', async () => {
     for (const [chat, greeting] of [[202, 'İzin talepleri bu sohbete gelir ✓ Panel: /panel'],
-      [303, 'İmza bildirimleri bu sohbete gelir ✓'], [404, 'Rapor bildirimleri bu sohbete gelir ✓'],
+      [303, 'İmza bildirimleri bu sohbete gelir ✓'], [404, 'Şile Bezi izin bildirim botu.'],
       [606, 'Şile Bezi izin bildirim botu.']]) {
       assert.equal(await message(chat, { text: '/start' }), greeting);
       assert.deepEqual(db.prepare('SELECT actor,action,detail FROM audit_log ORDER BY id DESC LIMIT 1').get(),

@@ -16,8 +16,8 @@
  *   orn. TELEGRAM_BOT_TOKEN_URETIM): o lokasyonun bildirimleri yalniz o bottan, o botun abonelerine gider.
  *   Botu olmayan lokasyonlar ana bottan gider. Abonelik her botta ayri (ayni erisim kodu).
  *
- * TELEGRAM_BOT_TOKEN_IZIN tanımlıysa tüm lokasyonların izin, imza ve rapor mesajları izin botundan
- * gider. Bu bot izin düğmelerini ve /panel komutunu işler. Eski mesajlar gönderildikleri botla
+ * TELEGRAM_BOT_TOKEN_IZIN tanımlıysa tüm lokasyonların izin ve imza mesajları ile onaycılara giden
+ * rapor mesajları izin botundan gider; IZIN_RAPOR_ALICILAR alıcısı kendi yazılı botundan alır. Bu bot izin düğmelerini ve /panel komutunu işler. Eski mesajlar gönderildikleri botla
  * güncellenir. Token verilmezse izin bildirimleri mevcut botlardan gönderilir.
  */
 
@@ -240,10 +240,11 @@ async function notifyLeaveRequest(id) {
   const approvers = [...panelAuth.approvers()];
   const targets = approvers.map((chatId) => ({ chatId, bot }));
   if (r.kind === 'rapor') {
-    // Ayrı izin botu yoksa rapor alıcısının yapılandırılmış botunu kullan.
+    // Rapor alıcısı her zaman yapılandırmadaki botundan alır (Aslı eski bottan, Kağan 07.12);
+    // izin botundan alması istenirse IZIN_RAPOR_ALICILAR'da bot alanı 'izin' yazılır.
     for (const recipient of service.reportRecipients()) {
       if (approvers.includes(recipient.chat_id)) continue;
-      const via = IZIN.token ? IZIN : botByKey(recipient.bot);
+      const via = botByKey(recipient.bot);
       if (via && via.token) targets.push({ chatId: recipient.chat_id, bot: via, role: 'rapor', name: recipient.name });
     }
   }
@@ -599,7 +600,7 @@ function logUnknownChat(from, chatId, bot) {
 function leaveGreeting(chatId) {
   if (panelAuth.approvers().has(chatId)) return 'İzin talepleri bu sohbete gelir ✓ Panel: /panel';
   if (service.configuredSigners().some((s) => s.chat_id === chatId)) return 'İmza bildirimleri bu sohbete gelir ✓';
-  if (service.reportRecipients().some((r) => r.chat_id === chatId)) return 'Rapor bildirimleri bu sohbete gelir ✓';
+  if (service.reportRecipients().some((r) => r.chat_id === chatId && r.bot === IZIN.key)) return 'Rapor bildirimleri bu sohbete gelir ✓';
   return 'Şile Bezi izin bildirim botu.';
 }
 
