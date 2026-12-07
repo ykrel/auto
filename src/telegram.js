@@ -18,7 +18,8 @@
  *
  * TELEGRAM_BOT_TOKEN_IZIN tanımlıysa tüm lokasyonların izin ve imza mesajları ile onaycılara giden
  * rapor mesajları izin botundan gider; IZIN_RAPOR_ALICILAR alıcısı kendi yazılı botundan alır. Bu bot izin düğmelerini ve /panel komutunu işler. Eski mesajlar gönderildikleri botla
- * güncellenir. Token verilmezse izin bildirimleri mevcut botlardan gönderilir.
+ * güncellenir. İzin botu bir kişiye gönderemezse (Başlat'a basmamış) mesaj lokasyonun eski botundan
+ * gider (sendLeave). Token verilmezse izin bildirimleri mevcut botlardan gönderilir.
  */
 
 const { db, logAction } = require('./db');
@@ -76,6 +77,19 @@ function botFor(locationId) {
 
 function leaveBotFor(locationId) {
   return IZIN.token ? IZIN : botFor(locationId);
+}
+
+// İzin botu bir sohbete gönderemezse (kişi Başlat'a basmamış: 403/400) aynı mesaj lokasyonun eski
+// botundan gider; kopya hangi bottan gittiyse o botla kaydedilir, düğmeler orada çalışır (Yönetici 07.12).
+async function sendLeave(chatId, payload, bot, locationId) {
+  const sent = await api('sendMessage', { chat_id: chatId, ...payload }, bot);
+  if (sent && sent.ok) return { sent, bot };
+  if (bot !== IZIN || !sent || ![400, 403].includes(sent.error_code)) return null;
+  const fallback = botFor(locationId);
+  if (!fallback.token) return null;
+  logAction('telegram', 'izin_bot_yedek', `${chatId} — ${sent.error_code} ${sent.description || ''} → bot: ${fallback.key}`);
+  const again = await api('sendMessage', { chat_id: chatId, ...payload }, fallback);
+  return again && again.ok ? { sent: again, bot: fallback } : null;
 }
 
 function botByKey(key) {
@@ -222,10 +236,10 @@ async function notifyLeaveDecision(id) {
   if (!copy || copy.message_id != null || r.status !== 'approved' || r.signed_at) return;
   const bot = leaveBotFor(copy.location_id);
   if (!bot.token) return;
-  const sent = await api('sendMessage', { chat_id: copy.chat_id, ...signerMessage(r) }, bot);
-  if (!sent || !sent.ok) return;
+  const out = await sendLeave(copy.chat_id, signerMessage(r), bot, copy.location_id);
+  if (!out) return;
   // Diğer kopyalar yalnızca sona eklenir. Eşzamanlı kayıtları koruyarak bu kopyayı tamamla.
-  Object.assign(copy, { bot: bot.key, message_id: sent.result.message_id });
+  Object.assign(copy, { bot: out.bot.key, message_id: out.sent.result.message_id });
   db.prepare('UPDATE leave_requests SET tg_msgs = json_set(tg_msgs, ?, json(?)) WHERE id = ?')
     .run(`$[${index}]`, JSON.stringify(copy), id);
   const latest = leaveRequest(id);
@@ -249,9 +263,9 @@ async function notifyLeaveRequest(id) {
     }
   }
   await Promise.all(targets.map(async (target) => {
-    const sent = await api('sendMessage', { chat_id: target.chatId, text: leaveText(r), reply_markup: { inline_keyboard: keyboard } }, target.bot);
-    if (!sent || !sent.ok) return;
-    const copy = { chat_id: target.chatId, bot: target.bot.key, message_id: sent.result.message_id,
+    const out = await sendLeave(target.chatId, { text: leaveText(r), reply_markup: { inline_keyboard: keyboard } }, target.bot, r.location_id);
+    if (!out) return;
+    const copy = { chat_id: target.chatId, bot: out.bot.key, message_id: out.sent.result.message_id,
       ...(target.role ? { role: target.role, name: target.name } : {}) };
     db.prepare("UPDATE leave_requests SET tg_msgs = json_insert(tg_msgs, '$[#]', json(?)) WHERE id = ?").run(JSON.stringify(copy), id);
     // Gonderim surerken panelden veya diger kopyadan karar verilmis olabilir.

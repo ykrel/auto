@@ -33,6 +33,7 @@ test('Telegram izin botu', async (t) => {
     ('303','uretim','Ali',3,'2026-01-01');`);
 
   const calls = [];
+  const blocked = new Set();
   let messageId = 0;
   t.beforeEach(() => { calls.length = 0; });
   t.mock.method(global, 'fetch', async (url, options) => {
@@ -40,7 +41,11 @@ test('Telegram izin botu', async (t) => {
     assert.equal(origin, 'https://api.telegram.org');
     const [, bot, method] = pathname.split('/');
     assert.ok(bot.startsWith('bot'));
-    calls.push({ token: bot.slice(3), method, ...JSON.parse(options.body) });
+    const body = JSON.parse(options.body);
+    calls.push({ token: bot.slice(3), method, ...body });
+    if (bot === 'botT_IZIN' && method === 'sendMessage' && blocked.has(String(body.chat_id))) {
+      return { json: async () => ({ ok: false, error_code: 403, description: "Forbidden: bot can't initiate conversation with a user" }) };
+    }
     const result = method === 'getUpdates' ? [] : { message_id: ++messageId };
     return { json: async () => ({ ok: true, result }) };
   });
@@ -166,6 +171,29 @@ test('Telegram izin botu', async (t) => {
     assert.equal(link.pathname, '/yonetim/giris');
     assert.equal(panel.sessionOf(panel.consume(link.searchParams.get('t'))).name, 'Kağan');
     assert.equal(await message(404, { text: '/panel' }), 'Bu komut yalnız yöneticiler için');
+  });
+
+  await t.test('İzin botu gönderemezse (Başlat yok) mesaj lokasyonun eski botundan gider', async () => {
+    blocked.add('202'); blocked.add('303');
+    try {
+      const uretim = tg.botFor(2);
+      const id = request(2, '2026-12-15');
+      const begin = calls.length;
+      await tg.notifyLeaveRequest(id);
+      assert.deepEqual(routes(calls.slice(begin), 'sendMessage'), [['101', 'T_IZIN'], ['202', 'T_IZIN'], ['202', 'T_URETIM']]);
+      assert.deepEqual(copies(id).map((c) => [c.chat_id, c.bot]).sort(), [['101', 'izin'], ['202', 'uretim']]);
+      const approve = await press('izin:onay:' + id, 202, uretim);
+      assert.equal(state(id).status, 'approved');
+      assert.deepEqual(routes(approve, 'editMessageText'), [['101', 'T_IZIN'], ['202', 'T_URETIM']]);
+      assert.deepEqual(routes(approve, 'sendMessage'), [['303', 'T_IZIN'], ['303', 'T_URETIM']]);
+      assert.equal(service.signerCopy(state(id)).bot, 'uretim');
+      const button = approve.filter((c) => c.method === 'sendMessage').pop().reply_markup.inline_keyboard[0][0].callback_data;
+      answer(await press(button, 303), 'Bu düğme size ait değil.');
+      const signed = await press(button, 303, uretim);
+      assert.ok(state(id).signed_at);
+      assert.deepEqual(routes(signed, 'editMessageText'), [['101', 'T_IZIN'], ['202', 'T_URETIM'], ['303', 'T_URETIM']]);
+      assert.equal(db.prepare("SELECT count(*) n FROM audit_log WHERE action='izin_bot_yedek'").get().n, 2);
+    } finally { blocked.clear(); }
   });
 
   await t.test('Geç giriş bildirimleri lokasyon abonelerine kendi botundan gider', async () => {
