@@ -1,7 +1,8 @@
 'use strict';
 
 // İK MCP'si (ik-belge, DL380) için salt okuma sorgu ucu (Kağan 08.12, Yönetici #1162).
-// POST /api/ik/sorgu, gövde {arac, ...}; X-Ik-Zaman + X-Ik-Imza = HMAC-SHA256(IK_BELGE_SECRET, 'sorgu.<zaman>.' + gövde).
+// POST /api/ik/sorgu, gövde {arac, ...}; X-Ik-Zaman + X-Ik-Nonce + X-Ik-Imza = HMAC-SHA256(IK_BELGE_SECRET,
+// 'sorgu.<zaman>.<nonce>.' + gövde). Nonce tek kullanımlık (10 dk bellekte), zaman ±5 dk.
 // 'kayit.' önekli belge çağrısından ayrı önek: biri diğerinin yerine kullanılamaz. Hiçbir şey yazılmaz.
 // Dönen veri: ad, lokasyon, saatler, izin türü ve tarihleri. Telefon, açıklama, belge ve maaş DÖNMEZ.
 
@@ -13,14 +14,22 @@ const T = require('./time');
 const MAX_RANGE_DAYS = 93;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-function verify(zaman, imza, raw) {
+const seen = new Map(); // nonce → bitiş (ms)
+
+function verify(zaman, nonce, imza, raw) {
   const secret = process.env.IK_BELGE_SECRET;
   if (!secret || typeof zaman !== 'string' || !/^\d+$/.test(zaman) ||
       Math.abs(Math.floor(Date.now() / 1000) - Number(zaman)) > 300 ||
+      typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce) ||
       typeof imza !== 'string' || !/^[a-fA-F0-9]{64}$/.test(imza)) return false;
-  const want = crypto.createHmac('sha256', secret).update('sorgu.' + zaman + '.').update(raw).digest();
+  const want = crypto.createHmac('sha256', secret).update('sorgu.' + zaman + '.' + nonce + '.').update(raw).digest();
   const got = Buffer.from(imza, 'hex');
-  return got.length === want.length && crypto.timingSafeEqual(got, want);
+  if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) return false;
+  const now = Date.now();
+  for (const [k, exp] of seen) if (exp < now) seen.delete(k);
+  if (seen.has(nonce) || seen.size >= 10000) return false;
+  seen.set(nonce, now + 600000);
+  return true;
 }
 
 class QueryError extends Error {}
@@ -156,7 +165,7 @@ function personelGun({ ad, tarih } = {}) {
 const TOOLS = { anlik_durum: anlikDurum, izinliler, personel_gun: personelGun };
 
 function run(body) {
-  const fn = body && TOOLS[body.arac];
+  const fn = body && typeof body.arac === 'string' && Object.prototype.hasOwnProperty.call(TOOLS, body.arac) ? TOOLS[body.arac] : null;
   if (!fn) throw new QueryError('Bilinmeyen araç');
   return fn(body);
 }

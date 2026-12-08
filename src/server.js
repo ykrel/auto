@@ -88,7 +88,7 @@ app.post('/api/belge/kayit', express.raw({ type: 'application/json', limit: '10k
 // İK MCP'sinin (ik-belge, DL380) salt okuma sorguları; imza IK_BELGE_SECRET ile (src/ik-sorgu.js).
 app.post('/api/ik/sorgu', express.raw({ type: 'application/json', limit: '4kb', inflate: false }), (req, res) => {
   res.set('Cache-Control', 'no-store');
-  if (!Buffer.isBuffer(req.body) || !ikSorgu.verify(req.get('X-Ik-Zaman'), req.get('X-Ik-Imza'), req.body)) {
+  if (!Buffer.isBuffer(req.body) || !ikSorgu.verify(req.get('X-Ik-Zaman'), req.get('X-Ik-Nonce'), req.get('X-Ik-Imza'), req.body)) {
     return res.status(401).json({ error: 'yetkisiz' });
   }
   let body;

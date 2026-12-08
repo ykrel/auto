@@ -64,14 +64,14 @@ test('İK MCP salt okuma sorgu ucu', async (t) => {
   db.prepare(`INSERT INTO leave_requests(id,employee_id,kind,leave_type,start_day,end_day,work_days,note,status,created_at)
     VALUES (2,3,'izin','mazeret','2026-12-10','2026-12-11',2,'gizli sebep','pending',?)`).run(now);
 
-  function sign(raw, zaman = String(Math.floor(Date.now() / 1000)), prefix = 'sorgu.') {
-    return { zaman, imza: crypto.createHmac('sha256', secret).update(prefix + zaman + '.' + raw).digest('hex') };
+  function sign(raw, zaman = String(Math.floor(Date.now() / 1000)), prefix = 'sorgu.', nonce = crypto.randomBytes(16).toString('hex')) {
+    return { zaman, nonce, imza: crypto.createHmac('sha256', secret).update(prefix + zaman + '.' + nonce + '.' + raw).digest('hex') };
   }
   async function ask(body, opts = {}) {
     const raw = typeof body === 'string' ? body : JSON.stringify(body);
-    const s = sign(raw, opts.zaman, opts.prefix);
+    const s = sign(raw, opts.zaman, opts.prefix, opts.nonce);
     const headers = { 'Content-Type': 'application/json' };
-    if (!opts.unsigned) Object.assign(headers, { 'X-Ik-Zaman': s.zaman, 'X-Ik-Imza': s.imza });
+    if (!opts.unsigned) Object.assign(headers, { 'X-Ik-Zaman': s.zaman, 'X-Ik-Nonce': s.nonce, 'X-Ik-Imza': s.imza });
     const r = await fetch(base + '/api/ik/sorgu', { method: 'POST', headers, body: raw });
     const text = await r.text();
     assert.ok(!/0555|gizli/.test(text), 'telefon ya da açıklama sızmamalı: ' + text);
@@ -85,8 +85,12 @@ test('İK MCP salt okuma sorgu ucu', async (t) => {
     const raw = JSON.stringify({ arac: 'anlik_durum' });
     const s = sign(raw);
     const r = await fetch(base + '/api/ik/sorgu', { method: 'POST', body: JSON.stringify({ arac: 'izinliler' }),
-      headers: { 'Content-Type': 'application/json', 'X-Ik-Zaman': s.zaman, 'X-Ik-Imza': s.imza } });
+      headers: { 'Content-Type': 'application/json', 'X-Ik-Zaman': s.zaman, 'X-Ik-Nonce': s.nonce, 'X-Ik-Imza': s.imza } });
     assert.equal(r.status, 401, 'başka gövdeye ait imza geçmemeli');
+    const nonce = crypto.randomBytes(16).toString('hex');
+    assert.equal((await ask({ arac: 'anlik_durum' }, { nonce })).status, 200);
+    assert.equal((await ask({ arac: 'anlik_durum' }, { nonce })).status, 401, 'aynı nonce ikinci kez geçmez');
+    assert.equal((await ask({ arac: 'constructor' })).status, 400, 'nesne alanı araç sayılmaz');
   });
 
   await t.test('anlık durum: içeride, çıktı, gelmedi, izinli; lokasyon süzgeci', async () => {
