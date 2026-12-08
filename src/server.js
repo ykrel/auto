@@ -19,6 +19,7 @@ const {
 const { TOKEN_COOKIE, setTokenCookie, resolveToken } = require('./auth');
 const service = require('./service');
 const belge = require('./belge');
+const ikSorgu = require('./ik-sorgu');
 const { qrSlug } = require('./qr');
 const telegram = require('./telegram');
 const adminRouter = require('./admin');
@@ -81,6 +82,24 @@ app.post('/api/belge/kayit', express.raw({ type: 'application/json', limit: '10k
 }, (err, req, res, next) => {
   if (err.status >= 400 && err.status < 500) return res.status(err.status).json({ error: 'Kayıt gövdesi okunamadı.' });
   next(err);
+});
+
+// Ham gövdeyle imza doğrulandığı için express.json'dan ÖNCE kayıtlı olmalı.
+// İK MCP'sinin (ik-belge, DL380) salt okuma sorguları; imza IK_BELGE_SECRET ile (src/ik-sorgu.js).
+app.post('/api/ik/sorgu', express.raw({ type: 'application/json', limit: '4kb', inflate: false }), (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!Buffer.isBuffer(req.body) || !ikSorgu.verify(req.get('X-Ik-Zaman'), req.get('X-Ik-Imza'), req.body)) {
+    return res.status(401).json({ error: 'yetkisiz' });
+  }
+  let body;
+  try { body = JSON.parse(req.body.toString('utf8')); } catch { return res.status(400).json({ error: 'Geçersiz JSON.' }); }
+  try {
+    res.json(ikSorgu.run(body));
+  } catch (e) {
+    if (e instanceof ikSorgu.QueryError) return res.status(400).json({ error: e.message });
+    console.error('ik sorgu hatasi:', e);
+    res.status(500).json({ error: 'Sunucu hatasi' });
+  }
 });
 
 app.use(express.json({ limit: '32kb' }));
