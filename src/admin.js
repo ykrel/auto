@@ -359,7 +359,13 @@ router.post('/kayitlar/ekle', (req, res) => {
      VALUES (?, ?, ?, ?, ?, 0, NULL, 'manual', ?, 'admin', ?)`
   ).run(employeeId, locationId, type, when.toISOString(), T.businessDay(when), now, now);
   logAction('admin', 'checkin_manual_add', `personel #${employeeId} ${type} ${T.fmtDateTime(when)}`);
-  flash(req, res, 'ok', 'Kayit eklendi.');
+  // Izinli gune giris girildiyse o gunun izni iptal edilir (Kagan 14.12); Telegram'a ayrica bildirim gitmez.
+  const arrival = type === 'in' ? service.cancelLeaveOnArrival(employeeId, T.businessDay(when), 'admin') : null;
+  if (arrival && arrival.requestId && !arrival.report) {
+    require('./telegram').updateLeaveMessages(arrival.requestId).catch(() => {});
+  }
+  const note = !arrival ? '' : arrival.report ? ' (o gun raporlu, rapor silinmedi)' : ' (o gunun izni iptal edildi)';
+  flash(req, res, 'ok', 'Kayit eklendi.' + note);
   res.redirect(back);
 });
 

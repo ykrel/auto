@@ -453,6 +453,16 @@ app.post('/api/checkin', rateLimited, (req, res) => {
     device: info.device
   });
 
+  // Izinli oldugu gun giris yapanin o gunku izni iptal edilir (Kagan 14.12); rapor gunu yalniz bildirilir.
+  if (result.id && !result.duplicate && result.type === 'in') {
+    try {
+      const arrival = service.cancelLeaveOnArrival(info.employee.id, result.day, 'sistem');
+      if (arrival) telegram.notifyLeaveArrival(info.employee, arrival, result.ts).catch(() => {});
+    } catch (err) {
+      console.error('Izin iptali (giris) basarisiz', info.employee.id, err.message);
+    }
+  }
+
   // Ortak telefon tespiti: ayni tarayici kimligi baska bir aktif personelde de kayitliysa Telegram'a uyari (gunde 1 kez / kisi)
   if (result.id && !result.duplicate && info.device.browser_id) {
     const others = service.browserIdOtherOwners(info.device.browser_id, info.employee.id);

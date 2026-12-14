@@ -773,8 +773,46 @@ const cancelLeaveRequest = db.transaction((id, by) => {
   return { ok: true, wasApproved: r.status === 'approved', removed };
 }).immediate;
 
+// Kağan 14.12: personel izinli olduğu gün giriş yaparsa o günün izni kendiliğinden iptal olur.
+// Talebin kalan günleri yeniden hesaplanır; hiç gün kalmazsa talep iptal edilir. Rapor günü silinmez
+// (belge ve SGK işi); yalnız günde bir kez bildirilir. Dönen değer bildirim içindir, izin yoksa null.
+const ARRIVAL_CANCEL = 'Otomatik (işe geldi)';
+const cancelLeaveOnArrival = db.transaction((employeeId, day, actor = 'sistem') => {
+  const leave = db.prepare('SELECT * FROM leaves WHERE employee_id = ? AND day = ?').get(employeeId, day);
+  if (!leave) return null;
+  const request = leave.request_id ? db.prepare('SELECT * FROM leave_requests WHERE id = ?').get(leave.request_id) : null;
+  const report = leave.type === 'rapor' || (request && (request.kind === 'rapor' || request.leave_type === 'rapor'));
+  if (report) {
+    const key = `${day} #${employeeId}`;
+    if (db.prepare("SELECT 1 FROM audit_log WHERE action = 'report_arrival' AND detail LIKE ? LIMIT 1").get(key + '%')) return null;
+    logAction(actor, 'report_arrival', key + (request ? ` · talep #${request.id}` : ''));
+    return { report: true, day, type: 'rapor', requestId: request ? request.id : null };
+  }
+  db.prepare('DELETE FROM leaves WHERE id = ?').run(leave.id);
+  let left = null;
+  let cancelled = false;
+  if (request) {
+    const days = db.prepare('SELECT day FROM leaves WHERE request_id = ? ORDER BY day').all(request.id).map((r) => r.day);
+    left = days.length;
+    if (!days.length) {
+      db.prepare("UPDATE leave_requests SET status = 'cancelled', decided_by = ?, decided_at = ? WHERE id = ?")
+        .run(ARRIVAL_CANCEL, new Date().toISOString(), request.id);
+      cancelled = true;
+    } else {
+      db.prepare('UPDATE leave_requests SET start_day = ?, end_day = ?, work_days = ? WHERE id = ?')
+        .run(days[0], days[days.length - 1], days.length, request.id);
+    }
+  }
+  logAction(actor, 'leave_cancel_arrival', `personel #${employeeId} ${day} (${leave.type || 'izin'})` +
+    (request ? ` · talep #${request.id} ${request.start_day}..${request.end_day}: ${cancelled ? 'iptal' : 'kalan ' + left + ' iş günü'}` : ''));
+  return { report: false, day, type: leave.type || null, requestId: request ? request.id : null, left, cancelled,
+    signed: !!(request && request.signed_at) };
+}).immediate;
+
 module.exports = {
   REPORT_AUTO,
+  ARRIVAL_CANCEL,
+  cancelLeaveOnArrival,
   reportRecipients,
   configuredSigners,
   cancelLeaveRequest,

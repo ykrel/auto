@@ -274,6 +274,38 @@ async function notifyLeaveRequest(id) {
   }));
 }
 
+// Kağan 14.12: izinliyken giriş yapanın o günkü izni iptal edilir (service.cancelLeaveOnArrival);
+// onaycılara izin botundan bilgi gider. Talep defterde imzalıysa imzacıya da gider (defter düzeltilsin).
+async function notifyLeaveArrival(employee, info, ts) {
+  const bot = leaveBotFor(employee.location_id);
+  if (!bot.token || !info) return;
+  const dayShort = T.fmtDateTR(info.day).slice(0, 5);
+  const when = `${dayShort} ${T.fmtTime(new Date(ts))}`;
+  const r = info.requestId ? leaveRequest(info.requestId) : null;
+  let text;
+  if (info.report) {
+    text = `⚠️ ${employee.name} raporluyken giriş yaptı — ${when}\nRapor günü olduğu gibi kaldı.`;
+  } else {
+    const label = service.leaveLabels[info.type] || 'İzin';
+    text = `ℹ️ ${employee.name} izinliyken giriş yaptı — ${when}\n${dayShort} ${label.toLocaleLowerCase('tr')} günü iptal edildi.`;
+    if (r) {
+      if (info.cancelled) text += `\nİzin #${r.id} tamamen iptal oldu.`;
+      else {
+        const range = r.start_day === r.end_day ? T.fmtDateTR(r.start_day).slice(0, 5)
+          : `${T.fmtDateTR(r.start_day).slice(0, 5)} – ${T.fmtDateTR(r.end_day).slice(0, 5)}`;
+        text += `\nİzin #${r.id} artık ${range} (${r.work_days} iş günü).`;
+      }
+      text += leaveBalanceLine(r);
+      if (info.signed) text += '\n✍️ Defterde imzalı; defterde de düzeltilmeli.';
+    }
+  }
+  const chats = [...panelAuth.approvers()];
+  const signer = r && info.signed ? service.signerCopy(r) : null;
+  if (signer && !chats.includes(String(signer.chat_id))) chats.push(String(signer.chat_id));
+  await Promise.all(chats.map((chatId) => sendLeave(chatId, { text }, bot, employee.location_id)));
+  if (r) await updateLeaveMessages(r.id);
+}
+
 // --- Lokasyon yardimcilari ---
 // Aktif personeli olan acik lokasyonlar (yoklamalar bunlar icin gider)
 function activeLocations() {
@@ -848,6 +880,7 @@ function start() {
 
 module.exports = {
   notifyLeaveDecision,
+  notifyLeaveArrival,
   start,
   notifyLeaveRequest,
   updateLeaveMessages,
