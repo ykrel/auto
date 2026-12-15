@@ -53,8 +53,9 @@ test('İK MCP salt okuma sorgu ucu', async (t) => {
   check(6, 'in', '2026-12-08T05:45:00Z', { excused: true });      // Fikret geç ama mücbir
   check(1, 'in', '2026-12-07T05:28:00Z'); check(1, 'out', '2026-12-07T15:30:00Z', { source: 'manual' });
   // Deniz: onaylı yıllık talep 07–09.12, imzasız; Gül: elle girilmiş mazeret 05.12 (cmt) + 07.12 (pazar boşluklu)
-  db.prepare(`INSERT INTO leave_requests(id,employee_id,kind,leave_type,start_day,end_day,work_days,note,status,created_at)
-    VALUES (1,4,'izin','yillik','2026-12-07','2026-12-09',3,'gizli açıklama','approved',?)`).run(now);
+  db.prepare(`INSERT INTO leave_requests(id,employee_id,kind,leave_type,start_day,end_day,work_days,note,status,created_at,tg_msgs)
+    VALUES (1,4,'izin','yillik','2026-12-07','2026-12-09',3,'gizli açıklama','approved',?,?)`)
+    .run(now, JSON.stringify([{ role: 'signer', chat_id: '101', name: 'Umut Bey', location_id: 1 }]));
   for (const d of ['2026-12-07', '2026-12-08', '2026-12-09']) {
     db.prepare("INSERT INTO leaves(employee_id,day,note,type,request_id,created_at) VALUES (4,?,'talep #1','yillik',1,?)").run(d, now);
   }

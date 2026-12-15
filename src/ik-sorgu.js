@@ -112,7 +112,7 @@ function izinliler({ baslangic, bitis } = {}) {
     if (!q) continue;
     g.talep = `#${q.id}`;
     g.talep_araligi = `${T.fmtDateTR(q.start_day)}–${T.fmtDateTR(q.end_day)}`;
-    if (q.kind !== 'rapor') g.imza = q.signed_at ? 'imzalandı' : 'imza bekliyor';
+    if (service.signerCopy(q)) g.imza = q.signed_at ? 'imzalandı' : 'imza bekliyor';
   }
   const pending = db.prepare(`SELECT lr.*, e.name, loc.name AS location FROM leave_requests lr
     JOIN employees e ON e.id = lr.employee_id LEFT JOIN locations loc ON loc.id = e.location_id

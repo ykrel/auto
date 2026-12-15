@@ -538,6 +538,11 @@ function configuredSigner(slug) {
   return signer && { chat_id: signer.chat_id, name: signer.name };
 }
 
+// İzin defterine giren türler: yıllık ve mazeret. Rapor ve ücretsiz izin imzaya gitmez (Kağan 15.12).
+function needsSignature(r) {
+  return r.kind !== 'rapor' && r.leave_type !== 'rapor' && r.leave_type !== 'ucretsiz';
+}
+
 function signerCopy(request) {
   return JSON.parse(request.tg_msgs).find((copy) => copy.role === 'signer');
 }
@@ -734,7 +739,8 @@ const decideLeaveRequest = db.transaction((id, approve, deciderName, source) => 
     const ins = db.prepare(`INSERT OR IGNORE INTO leaves (employee_id, day, note, type, request_id, created_by, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)`);
     const location = getLocation(r.location_id);
-    const signer = location && r.kind !== 'rapor' && r.leave_type !== 'rapor' && configuredSigner(location.slug);
+    // Ücretsiz izin izin defterine yazılmaz, imza istenmez (Kağan 15.12).
+    const signer = location && needsSignature(r) && configuredSigner(location.slug);
     if (signer) {
       // Atamayı kararla birlikte sakla. Sonraki lokasyon değişikliği eski düğmeyi başka kişiye devretmez.
       const copy = { role: 'signer', ...signer, location_id: location.id };
@@ -823,6 +829,7 @@ module.exports = {
   setLeaveOpening,
   formatDays,
   signerCopy,
+  needsSignature,
   leaveLabels,
   leaveStatuses,
   validDay,

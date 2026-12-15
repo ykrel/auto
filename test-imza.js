@@ -154,6 +154,27 @@ test('İzin defteri imzası', async (t) => {
     }
     process.env.IZIN_IMZACILAR = signers;
   });
+  await t.test('Ücretsiz izin imzaya gitmez (Kağan 15.12): Telegram onayı ve panelden ekleme', async () => {
+    const rid = pending('ucretsiz');
+    await tg.notifyLeaveRequest(rid);
+    const events = await press('onay', rid, 101);
+    const row = get(rid);
+    assert.equal(row.status, 'approved');
+    assert.equal(row.tg_msgs.includes('signer'), false);
+    assert.equal(events.some((c) => c.method === 'sendMessage'), false);
+    const edits = events.filter((c) => c.method === 'editMessageText');
+    assert.equal(edits.length, 2);
+    assert.ok(edits.every((c) => !c.text.includes('İmza')));
+    const data = await list();
+    assert.equal(data.talepler[0].imza, null);
+    assert.ok(!(data.imzaBekleyen || []).some((r) => r.id === rid));
+    let day = T.addDays(today, 9);
+    while (!T.worksOn(day, { saturday: 0 })) day = T.addDays(day, 1);
+    const start = calls.length;
+    await panelPost('izin-ekle', { employee_id: '1', type: 'ucretsiz', start: day, end: day });
+    assert.equal((await list()).talepler[0].imza, null);
+    assert.equal(calls.slice(start).some((c) => c.method === 'sendMessage'), false);
+  });
   await t.test('Red veya iptal sonrası düğme geçersizdir', async () => {
     for (const status of ['rejected', 'cancelled']) {
       db.prepare('UPDATE leave_requests SET status=? WHERE id=?').run(status, id);
@@ -170,7 +191,7 @@ test('İzin defteri imzası', async (t) => {
     let day = T.addDays(today, 8);
     while (!T.worksOn(day, { saturday: 0 })) day = T.addDays(day, 1);
     start = calls.length;
-    await panelPost('izin-ekle', { employee_id: '1', type: 'ucretsiz', start: day, end: day });
+    await panelPost('izin-ekle', { employee_id: '1', type: 'mazeret', start: day, end: day });
     const row = (await list()).talepler[0];
     assert.equal(row.imza, 'Ali Bey: Üretim');
     assert.equal(row.status, 'approved');
