@@ -177,7 +177,13 @@ app.get('/api/izin', (req, res) => {
     WHERE r.employee_id = ? AND r.status = 'approved' AND r.kind != 'rapor' AND r.leave_type != 'rapor'
       AND r.signed_at IS NULL AND r.end_day >= ? AND json_extract(copy.value, '$.role') = 'signer'
     ORDER BY r.start_day, r.id`).all(req.employee.id, T.addDays(T.fmtDate(new Date()), -30));
-  res.json({ sef, rapor: belge.enabled(), ...people, ...(imzaBekleyen.length ? { imzaBekleyen } : {}),
+  let bakiye = null;
+  if (!sef) {
+    try { bakiye = service.balanceText(service.annualLeaveStatus(req.employee.id)); } catch (err) {
+      console.error('İzin bakiyesi hesaplanamadı, personel #' + req.employee.id, err.message);
+    }
+  }
+  res.json({ sef, rapor: belge.enabled(), ...people, ...(imzaBekleyen.length ? { imzaBekleyen } : {}), ...(bakiye ? { bakiye } : {}),
     talepler, turler: Object.keys(service.leaveLabels).filter((type) => type !== 'rapor') });
 });
 

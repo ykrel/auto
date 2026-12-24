@@ -8,6 +8,7 @@
   var COOKIE = 'pdks_token';
   var GEO_TIMEOUT = 12000;
   var reportMode = false;
+  var leaveBalance = '';
   var leaveLoad = 0;
 
   function $(id) { return document.getElementById(id); }
@@ -296,6 +297,8 @@
           return;
         }
         setLeaveRole(data.sef);
+        leaveBalance = data.bakiye || '';
+        showBalance();
         $('report-open').classList.toggle('hidden', !data.rapor);
         if (data.sef) {
           var employee = $('leave-employee');
@@ -339,8 +342,16 @@
     });
   }
 
+  // Kalan yıllık izin yalnız kendi izin formunda görünür (rapor yüklerken ve şefte gizli).
+  function showBalance() {
+    var box = $('leave-balance');
+    box.textContent = leaveBalance;
+    box.classList.toggle('hidden', !leaveBalance || reportMode);
+  }
+
   function openLeave(asReport) {
     reportMode = asReport;
+    showBalance();
     setLeaveRole(!$('leave-employee').disabled);
     $('leave-fields').classList.toggle('hidden', asReport);
     $('leave-file-field').classList.toggle('hidden', !asReport);

@@ -232,4 +232,19 @@ test('Yıllık izin bakiyesi', async (t) => {
       assert.ok(html.includes('Doğum tarihi <input type="date" name="birth_date" value="' + (expected || '') + '"'));
     }
   });
+  await t.test('Personel izin formunda kendi kalan iznini görür (Kağan 24.12)', async () => {
+    const text = (status) => S.balanceText(status);
+    assert.equal(text(null), null);
+    assert.equal(text({ hasOpening: false }), null);
+    assert.equal(text({ hasOpening: true, remaining: 12, planned: 0 }), 'Kalan yıllık izniniz: 12 gün');
+    assert.equal(text({ hasOpening: true, remaining: 12.5, planned: 2 }),
+      'Kalan yıllık izniniz: 12,5 gün (2 günü onaylı ileri tarihli izninizde)');
+    assert.equal(text({ hasOpening: true, remaining: -1.5, planned: 0 }), 'Yıllık izninizi 1,5 gün fazla kullandınız.');
+    db.exec("INSERT INTO devices(employee_id,token,active,created_at) VALUES (1,'bakiye-1',1,'2026-01-01'),(4,'bakiye-4',1,'2026-01-01')");
+    const get = (tok) => realFetch(base + '/api/izin', { headers: { 'X-PDKS-Token': tok } }).then((r) => r.json());
+    const own = await get('bakiye-1');
+    assert.equal(own.bakiye, S.balanceText(S.annualLeaveStatus(1)));
+    assert.match(own.bakiye, /gün/);
+    assert.equal((await get('bakiye-4')).bakiye, undefined);
+  });
 });
