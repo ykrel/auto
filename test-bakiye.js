@@ -236,15 +236,21 @@ test('Yıllık izin bakiyesi', async (t) => {
     const text = (status) => S.balanceText(status);
     assert.equal(text(null), null);
     assert.equal(text({ hasOpening: false }), null);
-    assert.equal(text({ hasOpening: true, remaining: 12, planned: 0 }), 'Kalan yıllık izniniz: 12 gün');
+    assert.equal(text({ hasOpening: true, remaining: 12, planned: 0 }), 'Kalan yıllık izniniz: 12 gün.');
     assert.equal(text({ hasOpening: true, remaining: 12.5, planned: 2 }),
-      'Kalan yıllık izniniz: 12,5 gün (2 günü onaylı ileri tarihli izninizde)');
+      'Kalan yıllık izniniz: 12,5 gün (2 günü onaylı ileri tarihli izninizde).');
     assert.equal(text({ hasOpening: true, remaining: -1.5, planned: 0 }), 'Yıllık izninizi 1,5 gün fazla kullandınız.');
+    // Kağan 26.12: yeni hakkın tarihi de yazar.
+    assert.equal(text({ hasOpening: true, remaining: 3, planned: 0, nextAnniversary: '2027-03-01', nextGrant: 20 }),
+      'Kalan yıllık izniniz: 3 gün. 01.03.2027 tarihinde 20 gün yeni izin hakkınız eklenecek.');
+    assert.equal(text({ hasOpening: true, remaining: -2, planned: 0, nextAnniversary: '2027-06-04', nextGrant: 14 }),
+      'Yıllık izninizi 2 gün fazla kullandınız. 04.06.2027 tarihinde 14 gün yeni izin hakkınız eklenecek.');
     db.exec("INSERT INTO devices(employee_id,token,active,created_at) VALUES (1,'bakiye-1',1,'2026-01-01'),(4,'bakiye-4',1,'2026-01-01')");
     const get = (tok) => realFetch(base + '/api/izin', { headers: { 'X-PDKS-Token': tok } }).then((r) => r.json());
     const own = await get('bakiye-1');
     assert.equal(own.bakiye, S.balanceText(S.annualLeaveStatus(1)));
     assert.match(own.bakiye, /gün/);
+    assert.match(own.bakiye, /tarihinde \d+ gün yeni izin hakkınız eklenecek\.$/);
     assert.equal((await get('bakiye-4')).bakiye, undefined);
   });
 });

@@ -168,7 +168,7 @@ test('İzin defteri imzası', async (t) => {
     const data = await list();
     assert.equal(data.talepler[0].imza, null);
     assert.ok(!(data.imzaBekleyen || []).some((r) => r.id === rid));
-    let day = T.addDays(today, 9);
+    let day = T.addDays(today, 15);
     while (!T.worksOn(day, { saturday: 0 })) day = T.addDays(day, 1);
     const start = calls.length;
     await panelPost('izin-ekle', { employee_id: '1', type: 'ucretsiz', start: day, end: day });

@@ -638,9 +638,14 @@ const setLeaveOpening = db.transaction((employeeId, asOf, days, note, by) => {
 // Personelin izin formunda gördüğü satır (Kağan 24.12: izin alırken kalan iznini görsün). Açılış yoksa gösterilmez.
 function balanceText(status) {
   if (!status?.hasOpening) return null;
-  if (status.remaining < 0) return `Yıllık izninizi ${formatDays(-status.remaining)} gün fazla kullandınız.`;
-  let text = `Kalan yıllık izniniz: ${formatDays(status.remaining)} gün`;
-  if (status.planned) text += ` (${formatDays(status.planned)} günü onaylı ileri tarihli izninizde)`;
+  let text = status.remaining < 0
+    ? `Yıllık izninizi ${formatDays(-status.remaining)} gün fazla kullandınız.`
+    : `Kalan yıllık izniniz: ${formatDays(status.remaining)} gün` +
+      (status.planned ? ` (${formatDays(status.planned)} günü onaylı ileri tarihli izninizde).` : '.');
+  // Kağan 26.12: yeni hakkın ne zaman geleceği de yazsın. Kalan silinmez, yeni hak üstüne eklenir.
+  if (status.nextAnniversary && status.nextGrant) {
+    text += ` ${T.fmtDateTR(status.nextAnniversary)} tarihinde ${formatDays(status.nextGrant)} gün yeni izin hakkınız eklenecek.`;
+  }
   return text;
 }
 
